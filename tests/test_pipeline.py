@@ -1386,7 +1386,8 @@ class TestPhase3aParser:
 
         class _Resp:
             def __init__(self, text):
-                self.content = [type("B", (), {"text": text})()]
+                self.content = [type("B", (), {"type": "text", "text": text})()]
+                self.stop_reason = "end_turn"
                 self.usage = type("U", (), {
                     "input_tokens": 1, "output_tokens": 1})()
 
@@ -1400,8 +1401,9 @@ class TestPhase3aParser:
                 return type("M", (), {
                     "create": lambda *a, **k: _Resp(outer._t)})()
 
-        scenario, ti, to = call_claude_parse(
+        scenario, result = call_claude_parse(
             "cut COGS 5% in July", self.PERIODS, client=_Client(canned))
+        assert (result.input_tokens, result.output_tokens) == (1, 1)
         assert scenario is not None
         assert "value_by_period" in scenario["changes"][0]
 
@@ -2326,7 +2328,9 @@ from streamlit_app.lib.example_three_case import THREE_CASE_EXAMPLE
 class TestCostEstimate:
 
     def test_estimate_cost_basic(self):
-        c = estimate_cost(1926, 348)
+        # At claude-sonnet-4-6's rates: since Step 9 a run is costed at the
+        # rates of the model that served it (test_step9.py tests 5-5's)
+        c = estimate_cost(1926, 348, model="claude-sonnet-4-6")
         assert c["usd"] == pytest.approx(0.011, abs=0.001)
         assert c["eur"] == pytest.approx(0.010, abs=0.001)
         assert c["tokens_total"] == 2274
@@ -2620,7 +2624,20 @@ from streamlit_app.lib.errors import (
 )
 
 APP_DIR = Path(__file__).resolve().parent.parent / "streamlit_app"
-STAND_IN_KEY = "sk-ant-api03-" + "x" * 90
+# The stand-in key (Step 9): never a key's own prefix. The key gate's format
+# check takes it for the tests in this file (_stand_in_key_accepted below);
+# test_step9.py tests the real check.
+STAND_IN_KEY = "stand-in"
+
+
+@pytest.fixture(autouse=True)
+def _stand_in_key_accepted(monkeypatch):
+    """The key gate takes a key that starts with the stand-in text as
+    complete, and judges every other key by its real check."""
+    from streamlit_app.lib import claude_client, key_gate
+    real = claude_client.looks_like_anthropic_key
+    monkeypatch.setattr(key_gate, "looks_like_anthropic_key", lambda key: (
+        (key or "").strip().startswith(STAND_IN_KEY) or real(key)))
 
 
 def _sdk_error(cls, status):
@@ -2943,7 +2960,7 @@ class TestUx1KeyGateExpander:
         monkeypatch.setattr(anthropic, "Anthropic", _stand_in_anthropic())
         at = AppTest.from_file(str(APP_DIR / "Home.py"),
                                default_timeout=60).run()
-        at.text_input(key="byo_api_key").input("sk-ant-short").run()
+        at.text_input(key="byo_api_key").input("short").run()
         gate = at.sidebar.expander[0]
         assert len(gate.warning) == 1
         assert at.sidebar.caption[-1].value == \
@@ -3031,7 +3048,7 @@ def _replying_anthropic():
 
     def reply(text):
         return SimpleNamespace(
-            content=[SimpleNamespace(text=text)], stop_reason="end_turn",
+            content=[SimpleNamespace(type="text", text=text)], stop_reason="end_turn",
             usage=SimpleNamespace(input_tokens=100, output_tokens=50))
 
     class StandIn:
@@ -3348,6 +3365,13 @@ _FINAL_CHIP = '<span class="sc-status final">FINAL</span>'
 _HELD = ("Marketing and customer changes do not flow through to Revenue, which "
          "is modelled on its own seasonal trend, so the revenue line is "
          "unchanged in this scenario.")
+# Step 9f: the second note a change to Marketing Spend's customer schedule adds
+_CAMPAIGN = ("The fixed campaign spend is unchanged, so Marketing Spend moves by "
+             "less than the change asked.")
+# Step 9b: the figure check's box in the sign-off section, for a stand-in
+# explanation with nothing to flag
+from streamlit_app.lib.figure_box import figure_box_html
+_NOTHING_FLAGGED_BOX = figure_box_html([])
 _NARROW = ("Some spreads come from very stable history and sit close together. "
            "Consider widening them.")
 
@@ -3485,9 +3509,11 @@ class TestStep5bSignOff:
     def test_5b_the_sentence_is_the_briefs(self):
         from streamlit_app.lib.signoff_section import SENTENCE
         assert SENTENCE == ("Signing says you have read the result against the "
-                            "figures above. The figures come from Python. This "
-                            "version does not check the numbers in the model's "
-                            "wording.")
+                            "figures above. The figures come from Python. The "
+                            "figure check flags numbers and direction words in "
+                            "the model's wording that the figures do not "
+                            "support; it never blocks, and signing acknowledges "
+                            "every flag listed below.")
 
     @pytest.mark.parametrize("page,prefix", [(SWI_PAGE, "swi_"), (TC_PAGE, "tc_")])
     def test_5b_no_section_without_a_result(self, page, prefix, monkeypatch):
@@ -3521,7 +3547,9 @@ class TestStep5bSignOff:
         main = [m.value for m in at.main.markdown]
         assert main.index("#### Sign-off") < main.index("#### This session's audit")
         assert _section(at) == ["#### Sign-off", SENTENCE, _DRAFT_CHIP,
-                                "Outstanding before you sign:", "1. " + _HELD]
+                                "Outstanding before you sign:",
+                                "1. {}\n2. {}".format(_HELD, _CAMPAIGN),
+                                _NOTHING_FLAGGED_BOX]
         assert _result_chip(at) == _DRAFT_CHIP
         assert [(t.label, t.help) for t in live.text_input
                 if t.key in ("swi_reviewer", "swi_sign")] == [
@@ -3575,7 +3603,7 @@ class TestStep5bSignOff:
                                     "acknowledged_at_sign_off")} == {
             "status": "final", "signed_off_by": "José Núñez",
             "signed_off_at": signed.signed_at.isoformat(),
-            "acknowledged_at_sign_off": [_HELD]}
+            "acknowledged_at_sign_off": [_HELD, _CAMPAIGN]}
         assert row["raw_request"] == "Cut marketing spend by 20 percent"
         main = [m.value for m in at.main.markdown]
         audit_list = main[main.index("#### This session's audit"):]
@@ -3665,7 +3693,7 @@ class TestStep5bSignOff:
         at = swi_result
         _sign(at, "swi_")
         section = _section(at)
-        at.text_input(key="byo_api_key").input("sk-ant-api03-" + "y" * 90).run()
+        at.text_input(key="byo_api_key").input(STAND_IN_KEY + "-2").run()
         assert _section(at) == section and _result_chip(at) == _FINAL_CHIP
         at.text_input(key="byo_api_key").input("").run()
         assert _section(at) == section
@@ -3684,7 +3712,8 @@ class TestStep5bSignOff:
         assert main.index("#### Sign-off") < main.index("#### This session's audit")
         # COGS margin as derived is a narrow spread: the engine's own warning
         assert _section(at) == ["#### Sign-off", SENTENCE, _DRAFT_CHIP,
-                                "Outstanding before you sign:", "1. " + _NARROW]
+                                "Outstanding before you sign:", "1. " + _NARROW,
+                                _NOTHING_FLAGGED_BOX]
         assert _result_chip(at) == _DRAFT_CHIP
         # The CSV download stays as it was; the PDF is the DRAFT PDF
         assert [d.proto.label for d in at.get("download_button")] == [
@@ -3724,13 +3753,13 @@ class TestStep5bSignOff:
         assert row["acknowledged_at_sign_off"] == [_NARROW]
 
         # A key change alone keeps it; a new derive and run is a new DRAFT
-        at.text_input(key="byo_api_key").input("sk-ant-api03-" + "y" * 90).run()
+        at.text_input(key="byo_api_key").input(STAND_IN_KEY + "-2").run()
         assert _result_chip(at) == _FINAL_CHIP
         next(b for b in at.button if b.label == "Run another analysis").click().run()
         assert "#### Sign-off" not in [m.value for m in at.markdown]
         _derive(at, ["IT Infrastructure (fixed cost)"])
         assert _section(at) == ["#### Sign-off", SENTENCE, _DRAFT_CHIP,
-                                "Nothing is outstanding."]
+                                "Nothing is outstanding.", _NOTHING_FLAGGED_BOX]
         assert _boxes(at, "tc_") == [("tc_reviewer", "José Núñez"), ("tc_sign", "")]
         assert _statuses(at) == ["final", "draft"]
         _sign(at, "tc_")
@@ -4272,10 +4301,10 @@ def _plain_error(code):
 
 def _run_menu(answers, key, base_url):
     """python main.py from the project folder, with the answers on stdin and
-    only the given key: no other Anthropic credential is passed on."""
-    env = dict(os.environ, ANTHROPIC_API_KEY=key, ANTHROPIC_BASE_URL=base_url,
-               PYTHONIOENCODING="utf-8")
-    env.pop("ANTHROPIC_AUTH_TOKEN", None)
+    only the given key: no other Anthropic credential is passed on. The
+    environment is tests/conftest.py's subprocess_env (Step 9d)."""
+    from tests import conftest
+    env = conftest.subprocess_env(ANTHROPIC_API_KEY=key, ANTHROPIC_BASE_URL=base_url)
     return subprocess.run([sys.executable, "main.py"], cwd=PROJECT_DIR,
                           input=answers, capture_output=True, text=True,
                           encoding="utf-8", env=env, timeout=300)
