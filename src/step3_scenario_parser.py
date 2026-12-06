@@ -10,7 +10,8 @@ import re
 import json
 import anthropic
 
-from config import ANTHROPIC_API_KEY, MODEL, MAX_TOKENS, LINE_ITEMS, CURRENCY_CODE
+from config import ANTHROPIC_API_KEY, LINE_ITEMS, CURRENCY_CODE
+from src.model_call import call_model, text_of
 
 client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY) if ANTHROPIC_API_KEY else None
 
@@ -175,24 +176,18 @@ def normalise_periods(scenario):
 
 
 def call_claude_parse(request, forecast_periods, client=None):
-    """Call Claude to parse the request. Returns (scenario, tok_in, tok_out)."""
+    """Call the model to parse the request, through src/model_call.py.
+    Returns (scenario, result): the scenario, or None when the reply holds
+    none, and the call's CallResult (its tokens and the model that served
+    it). A reply with no text to read (a refusal, a cut-off, an API error)
+    raises ModelCallFailed with its code."""
     client = client or globals().get("client")
     if client is None:
         raise RuntimeError("No Anthropic client available.")
     system_prompt, user_prompt = build_parse_prompt(request, forecast_periods)
     print("\n[..] Parsing request with Claude...")
-    try:
-        response = client.messages.create(
-            model=MODEL, max_tokens=MAX_TOKENS,
-            system=system_prompt,
-            messages=[{"role": "user", "content": user_prompt}],
-        )
-    except anthropic.AuthenticationError as e:
-        raise RuntimeError("Authentication failed. Check ANTHROPIC_API_KEY in .env.") from e
-    except anthropic.APIStatusError as e:
-        raise RuntimeError("API error {}: {}".format(e.status_code, e.message)) from e
-
-    text     = response.content[0].text
+    result = call_model(client, system=system_prompt, user=user_prompt)
+    text     = text_of(result)
     scenario = parse_scenario_json(text)
     if scenario is not None:
         scenario = normalise_periods(scenario)
@@ -201,4 +196,4 @@ def call_claude_parse(request, forecast_periods, client=None):
     else:
         print("[OK] Parsed {} change(s), confidence {}".format(
             len(scenario.get("changes", [])), scenario.get("confidence", "?")))
-    return scenario, response.usage.input_tokens, response.usage.output_tokens
+    return scenario, result
