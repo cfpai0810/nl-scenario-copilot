@@ -2625,8 +2625,9 @@ from streamlit_app.lib.errors import (
 
 APP_DIR = Path(__file__).resolve().parent.parent / "streamlit_app"
 # The stand-in key (Step 9): never a key's own prefix. The key gate's format
-# check takes it for the tests in this file (_stand_in_key_accepted below);
-# test_step9.py tests the real check.
+# check takes it for the tests in this file (_stand_in_key_accepted below).
+# The real check is tested in test_step9.py's Test9dTheRealKeyCheck: the
+# prefix pinned by its parts, and the function itself, unpatched.
 STAND_IN_KEY = "stand-in"
 
 
