@@ -21,6 +21,7 @@ from streamlit_app.lib.theme import inject_css, header_html
 from streamlit_app.lib.governance_flow import governance_flow_html
 from streamlit_app.lib.governance_lifecycle import governance_lifecycle_html
 from streamlit_app.lib.pipeline_flow import pipeline_flow_html
+from config import EFFORT, MODEL, MODEL_RATES_USD_PER_MTOK
 
 st.markdown(inject_css(), unsafe_allow_html=True)
 
@@ -49,8 +50,10 @@ st.write(
     "describing a result in plain words. It is not a calculator, and it is not "
     "asked to be one. Every figure in the tables and charts is computed by "
     "deterministic Python code, the same way a spreadsheet would, and the same "
-    "inputs always produce the same output. This version does not check the "
-    "numbers in the model's wording, so read the table for figures.")
+    "inputs always produce the same output. The figure check reads the "
+    "numbers and direction words in the model's wording against those figures "
+    "and flags what they do not support, under a box headed Figures and words "
+    "to check.")
 
 st.markdown("**The work happens in separated layers, and you open and close "
             "every one.**")
@@ -65,17 +68,20 @@ st.markdown("**What the audit keeps.**")
 st.write(
     "In the command-line version, a single what-if that was run, refused, "
     "flagged as ambiguous, or cancelled is written to the audit log, along "
-    "with the model used, the parsed scenario and a fingerprint of the exact "
-    "input data; a finished three-case run is written with its cases, the "
-    "model and the same fingerprint. That makes a scenario reproducible and "
+    "with the model used, the parsed scenario and the SHA-256 of each of the "
+    "five input files; a finished three-case run is written with its cases, "
+    "the model and the same hashes, and a finished run of either kind with "
+    "the figure check's flags. That makes a scenario reproducible and "
     "reviewable after the fact, which is what a finance function needs before "
     "it will rely on any tool, assisted by AI or not. This web demo keeps a "
     "shorter list, for your session only: each finished run and each refused "
-    "or ambiguous what-if, with its status and token count. It has no input "
-    "fingerprint, no model id and no parsed values, and a what-if you cancel "
-    "with Rephrase before it runs is not recorded. A run you sign off is "
-    "marked FINAL in the list, with the reviewer's name, the time and the "
-    "warnings shown at sign-off.")
+    "or ambiguous what-if, with its status and token count, and for a "
+    "finished run the model that served it, the input hashes and the figure "
+    "check's flags. It has no parsed values, and a what-if you cancel with "
+    "Rephrase before it runs is not recorded. A run you sign off is marked "
+    "FINAL in the list, with the reviewer's name, the time, the warnings "
+    "shown at sign-off, every flag acknowledged and the SHA-256 of the exact "
+    "explanation signed.")
 
 st.info(
     "In one line: the model reads your request and writes the explanation; "
@@ -127,6 +133,57 @@ st.write(
     "model is not asked to calculate: Python produces every figure in the "
     "table.")
 
+st.markdown("**The model and the figure check.**")
+_RATE_IN, _RATE_OUT = MODEL_RATES_USD_PER_MTOK[MODEL]
+st.write(
+    "The parse and both explanations come from {model}, run at effort "
+    "{effort}, through one function that makes every model call. A reply is "
+    "read by its stop reason first: a refusal, a reply cut off at the token "
+    "limit, or a reply with no text shows one plain line and none of its "
+    "text. A live run is costed at the rates of the model that served it: "
+    "for {model}, USD {rin:g} per million input tokens and USD {rout:g} per "
+    "million output tokens, read from Anthropic's pricing page on 6 December "
+    "2026. The worked examples were written by an earlier model and keep "
+    "that model's rates.".format(
+        model=MODEL, effort=EFFORT, rin=_RATE_IN, rout=_RATE_OUT))
+st.write(
+    "Every explanation, live or in a worked example, passes through the "
+    "figure check before it is shown, with the takeaways above it; the parse "
+    "is not checked. It is P7's check, byte for byte. It reads each number "
+    "written in digits, with its units and sign, and the direction words "
+    "(rose, fell, favourable, adverse, offset and their kin), and compares "
+    "them with the figures Python computed for the run; a change against the "
+    "base forecast is read as a variance, so a rise or a fall is judged by "
+    "its sign. It flags for the reviewer and never blocks: the text is never "
+    "changed. The flags show in the Figures and words to check box, after "
+    "the text on the command line, in the PDF, in the audit record and in "
+    "the sign-off. On the single what-if's worked example it flags \"20 "
+    "percent\": the engine cut new customers by 20 percent, so Marketing "
+    "Spend fell by 14.4 percent, because the fixed campaign spend did not "
+    "move.")
+st.markdown("Its limits:")
+for _limit in (
+        "Numbers spelt out in words are not read, and neither are words such "
+        "as roughly: the three-case worked example's \"roughly 30,000\" is "
+        "flagged.",
+        'A number binds to the nearest figure name in its clause: in the '
+        'three-case worked example, the COGS figures after "COGS as a '
+        'percent of revenue" are flagged because they bind to revenue.',
+        "Offset words need a favourable and an adverse movement."):
+    st.markdown("- " + _limit)
+st.write(
+    "The three-case worked example's 30,154 is flagged too: the model took "
+    "the difference of two rounded totals, where Python computed 30,153.")
+
+st.markdown("**The input hashes.**")
+st.write(
+    "Every run hashes each of its five input files from its raw bytes "
+    "(SHA-256). The audit record keeps them in full, the CSV exports carry "
+    "them after the table, and a new PDF prints the first 12 characters of "
+    "each. The sign-off record holds the same input hashes and the SHA-256 "
+    "of the exact explanation signed, so a signed result names the inputs it "
+    "came from.")
+
 st.markdown("**Reconciliation by construction.**")
 st.write(
     "The full-year view stitches actual quarters to forecast quarters. Rather "
@@ -154,7 +211,10 @@ st.write(
     "helpers behind the editable tables. The web layer reuses the same tested "
     "pipeline unchanged; the pages orchestrate and render, they never recompute. "
     "Reports are generated to memory for download rather than written to a "
-    "shared file, so nothing one visitor does can affect another.")
+    "shared file, so nothing one visitor does can affect another. Every reply "
+    "kind the model can give is tested on all three call paths with a fake "
+    "client, and no test reaches the network. CI runs the suite on Python "
+    "3.13 and 3.14 on every push.")
 
 st.markdown("**Built for a public, keyless demo.**")
 st.write(

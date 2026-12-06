@@ -41,8 +41,8 @@ The data in this repository is illustrative sample data for a fictional entity.
 ## The design rule
 
 Python produces every reported figure. The language model writes the wording
-around it. This version does not check the numbers in that wording, so read
-the table for figures.
+around it. The figure check reads the numbers and direction words in that
+wording against Python's figures and flags what they do not support.
 
 The model extracts structure and numbers from the request, and it narrates
 the result once the numbers exist. Everything in between is deterministic
@@ -55,6 +55,53 @@ The model's output is treated as untrusted throughout. A parsed change has to
 clear a validation gate before anything runs, which catches the failure modes
 that matter in practice: a percentage arriving as 20 instead of 0.20, a value
 outside a sane range, an operation that makes no sense for that driver.
+
+---
+
+## The model and the figure check
+
+**The model.** The app calls `claude-sonnet-5-5`, effort medium, through one
+function, `src/model_call.py`, which makes every model call: the parse, the
+single what-if's explanation and the three-case explanation. A reply is read
+by its stop reason first: a refusal, a reply cut off at the token limit, or a
+reply with no text shows one plain line and none of its text. The cost
+estimate uses the rates of the model that served the run, read from
+Anthropic's pricing page on 6 December 2026: `claude-sonnet-5-5` at USD 2 per
+million input tokens and USD 10 per million output tokens. The two worked
+examples were written by `claude-sonnet-4-6` and are costed at that model's
+rates, USD 3 and USD 15, so their cost lines read as before.
+
+**The figure check.** Every explanation the model writes, live or in a worked
+example, passes through the figure check before it is shown, with the
+takeaways above it; the parse is not checked. It is P7's check, byte for byte
+(`src/checks.py`). It reads every number written in digits, with its units and
+sign, and the direction words (rose, fell, favourable, adverse, offset and
+their kin), and compares them with the figures Python computed for the run
+(`src/figures.py`). A change against the base forecast is read as a variance,
+so a rise or a fall is judged by its sign. It flags for the reviewer and never
+blocks: the text is never changed. The flags appear under the explanation in a
+box headed "Figures and words to check", after the text on the command line,
+in a section of a new PDF, in the audit line as `figure_check` with
+`checks_sha256`, and in the sign-off record as `acknowledged_flags`. The
+committed sample PDFs and CSV are records and stay as they were.
+
+On the single what-if's worked example the check flags "20 percent". The
+engine cut new customers by 20 percent, so Marketing Spend fell by 14.4
+percent (EUR 76,800 of EUR 534,000): the fixed campaign spend did not move.
+A change to the customer schedule now says so among the assumptions held
+constant.
+
+Its limits, each in one sentence:
+
+- Numbers spelt out in words are not read, and neither are words such as
+  roughly: the three-case worked example's "roughly 30,000" is flagged.
+- A number binds to the nearest figure name in its clause: in the three-case
+  worked example, the COGS figures after "COGS as a percent of revenue" are
+  flagged because they bind to revenue.
+- Offset words need a favourable and an adverse movement.
+
+The three-case worked example's 30,154 is flagged too: the model took the
+difference of two rounded totals, where Python computed 30,153.
 
 ---
 
@@ -167,14 +214,19 @@ python review.py "Your Name"
 ```
 
 The script surfaces the latest run, what was changed, the resulting impact,
-and the assumptions held constant, then requires an explicit confirmation
-before recording who signed off and when.
+and the assumptions held constant, with the figure check's flags, then
+requires an explicit confirmation before recording who signed off and when,
+with every flag acknowledged (`acknowledged_flags`) and `signed_text_sha256`,
+the hash of the explanation signed.
 
 The web app has its own sign-off. Each tool page ends a finished run with a
 Sign-off section that lists the engine's own warnings for the run. The result
 stays a DRAFT until a named reviewer types their name and the word SIGN; it
 is then FINAL, and its PDF and the session's audit list carry the name and
-the time. They are not stored on the server, and the name is not verified. A
+the time; the run's row also keeps the flags it acknowledges
+(`acknowledged_flags`), its `input_files` and `signed_text_sha256`, the
+SHA-256 of the exact explanation signed. They are not stored on the server,
+and the name is not verified. A
 new run is a new DRAFT. The rule lives in `src/signoff.py`, the same in every
 project of the series.
 
@@ -193,7 +245,7 @@ pip install -r requirements.txt
 Add your Anthropic API key to a `.env` file:
 
 ```
-ANTHROPIC_API_KEY=sk-ant-your-key-here
+ANTHROPIC_API_KEY=your-key-here
 ```
 
 Run:
@@ -225,13 +277,24 @@ src/
   step7_scenario_spread.py       Three-case spread: derived, band, or manual
   step8_three_case.py            Run base plus three cases
   signoff.py                     The sign-off rule: a named reviewer types SIGN (DRAFT or FINAL)
+  model_call.py                  The one function that calls the model
+  checks.py                      The figure check, P7's, byte for byte
+  figures.py                     The figures and labels a run's text is checked against
+  hashing.py                     The one hash of an input file, P7's, byte for byte
+  lineage.py                     The input files a run read, and the text signed
 
 data/                            Five input files, reused from Project 2
 docs/                            Flow blueprint and sample outputs
 output/                          Generated files (gitignored)
 tests/
-  test_pipeline.py               313 tests
-  test_signoff.py                9 tests: the sign-off rule
+  conftest.py                    The network guard and the generated test count
+  test_pipeline.py               The pipeline, the pages and the review fixes
+  test_signoff.py                The sign-off rule
+  test_checks.py                 The figure check (P7's tests, byte for byte)
+  test_hashing.py                The file hash (P7's tests, byte for byte)
+  test_step9.py                  The model, the figure check and the hashes
+  test_guard.py                  The network guard
+  test_counts.py                 The generated test count
 ```
 
 ---
@@ -265,16 +328,37 @@ data file paths, and a SHA256 hash of all five input files. After sign-off the
 record also carries the reviewer, the timestamp, and the assumptions
 confirmation.
 
+Every run hashes each of its five input files from its raw bytes (SHA-256,
+`src/hashing.py`, P7's) and records them as `input_files`, beside the older
+`input_hashes`. The CSV exports carry them in full after the table, a new PDF
+prints the first 12 characters of each, and the sign-off record holds the same
+`input_files` with `signed_text_sha256`, so a signed result names the inputs
+it came from. A finished run's record also keeps the model that served it,
+the effort, `explanation_sha256`, and the figure check's `figure_check` with
+`checks_sha256`.
+
 ---
 
 ## Test suite
 
-322 tests, no real API calls:
+<!-- test-count: written by tests/conftest.py after a full, passing run, from generated/test_counts.json; never typed -->
+The suite has **702 tests**, counted by its last full, passing run (`generated/test_counts.json`).
+<!-- /test-count -->
+
+The suite blocks every connection that leaves this machine, including during
+imports and fixtures. Connections to localhost are allowed for local stand-in
+servers. No test makes a real API call: a fake client plays the model, with
+every reply kind on all three call paths.
 
 ```bash
 pip install -r requirements-dev.txt
-pytest tests -v
+python -m pytest
 ```
+
+A full, passing run writes the count above and `generated/test_counts.json`;
+when tests are added or removed, run `python -m pytest --update-counts` once.
+CI runs the suite on Python 3.13 and 3.14 on every push and pull request,
+installed from the lock files (`.github/workflows/tests.yml`).
 
 The classes cover base model loading, all seven operations and their
 rejections, the classification logic, the echo back, the direction of the
@@ -286,7 +370,7 @@ rule and section.
 The strongest test asserts that the realistic case reproduces the base run
 line for line, which proves the case machinery is clean. The menus are not
 unit tested: interactivity is injected through `ask` and `confirm`, so the
-pipeline is exercised directly. Seven tests run `main.py` itself, to check
+pipeline is exercised directly. Some tests run `main.py` itself, to check
 that a failed model call (a missing or rejected key, a rate limit, a dropped
 connection) prints one `[ERROR]` line and the menu shows again.
 
