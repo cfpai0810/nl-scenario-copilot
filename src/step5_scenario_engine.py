@@ -156,11 +156,20 @@ _MARKETING_HELD = (
     "Marketing and customer changes do not flow through to "
     "Revenue, which is modelled on its own seasonal trend, so "
     "the revenue line is unchanged in this scenario.")
+# Step 9f: a change to the customer schedule moves only the variable spend
+# (new customers times CAC); the fixed campaign spend stays as it is
+CAMPAIGN_HELD = ("The fixed campaign spend is unchanged, so Marketing Spend "
+                 "moves by less than the change asked.")
 
 
 def _marketing_held_constant(target, held_constant):
-    if target == "Marketing Spend" and _MARKETING_HELD not in held_constant:
-        held_constant.append(_MARKETING_HELD)
+    """The notes a change to Marketing Spend's customer schedule (a scale, a
+    set, an add or a shift) adds to the held-constant list, once each."""
+    if target != "Marketing Spend":
+        return
+    for note in (_MARKETING_HELD, CAMPAIGN_HELD):
+        if note not in held_constant:
+            held_constant.append(note)
 
 
 def _shift_column(series, n):
