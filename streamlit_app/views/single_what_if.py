@@ -41,10 +41,12 @@ from streamlit_app.lib.charts import (
     build_quarterly_chart, extract_quarterly_ebit, chart_png_bytes,
 )
 from streamlit_app.lib.explanation_cards import render_explanation_cards
+from streamlit_app.lib.figure_box import figure_box_html
 from streamlit_app.lib.signoff_section import current_signoff, render_signoff
 
-from config import EBIT_LABEL, CURRENCY_SYMBOL
-from src.step6_explainer import signed_money, delta_color_for
+from config import EBIT_LABEL, CURRENCY_SYMBOL, EXAMPLE_MODEL
+from src import figures
+from src.step6_explainer import signed_money, delta_color_for, run_input_files
 
 st.markdown(inject_css(), unsafe_allow_html=True)
 
@@ -149,8 +151,14 @@ with tab_example:
         EXAMPLE["explanation"],
         EXAMPLE.get("held_constant"))
 
+    # The figure check on the stored takeaways and explanation (Step 9b)
+    st.markdown(figure_box_html(figures.check(
+        figures.explained_text(EXAMPLE.get("takeaways"), EXAMPLE["explanation"]),
+        figures.single_example(EXAMPLE))), unsafe_allow_html=True)
+
     if EXAMPLE.get("tokens_in") is not None:
-        st.caption(format_cost(EXAMPLE["tokens_in"], EXAMPLE["tokens_out"]))
+        st.caption(format_cost(EXAMPLE["tokens_in"], EXAMPLE["tokens_out"],
+                               model=EXAMPLE_MODEL))
 
 # ── Live path ────────────────────────────────────────────────────────────────
 with tab_live:
@@ -187,8 +195,10 @@ with tab_live:
                     from src.step3_scenario_parser import call_claude_parse
                     from src.step4_validator import validate_change, classify_request
 
-                    scenario, parse_in, parse_out = call_claude_parse(
+                    scenario, parsed_by = call_claude_parse(
                         request, base["forecast_periods"], client=client)
+                    parse_in = parsed_by.input_tokens
+                    parse_out = parsed_by.output_tokens
                     if not scenario or not scenario.get("changes"):
                         st.error(
                             "The request could not be read as a scenario. Try "
@@ -205,6 +215,7 @@ with tab_live:
                             "classification": classification,
                             "parse_tokens_in": parse_in,
                             "parse_tokens_out": parse_out,
+                            "parse_model": parsed_by.costed_model,
                         }
                         st.session_state.result = None
                         st.session_state.phase = "confirm"
@@ -232,12 +243,13 @@ with tab_live:
                     st.write("- " + reason)
             if not p.get("recorded"):
                 cost_est = estimate_cost(
-                    p["parse_tokens_in"], p["parse_tokens_out"])
+                    p["parse_tokens_in"], p["parse_tokens_out"],
+                    model=p["parse_model"])
                 audit.record_run(
                     p["request"], "Refused before running", "refused",
                     tokens_in=p["parse_tokens_in"],
                     tokens_out=p["parse_tokens_out"],
-                    cost_estimate=cost_est)
+                    cost_estimate=cost_est, model=p["parse_model"])
                 p["recorded"] = True
             if st.button("Try another request"):
                 _reset(); st.rerun()
@@ -252,12 +264,13 @@ with tab_live:
                     st.write("- " + reason)
             if not p.get("recorded"):
                 cost_est = estimate_cost(
-                    p["parse_tokens_in"], p["parse_tokens_out"])
+                    p["parse_tokens_in"], p["parse_tokens_out"],
+                    model=p["parse_model"])
                 audit.record_run(
                     p["request"], "Ambiguous, not run", "caution",
                     tokens_in=p["parse_tokens_in"],
                     tokens_out=p["parse_tokens_out"],
-                    cost_estimate=cost_est)
+                    cost_estimate=cost_est, model=p["parse_model"])
                 p["recorded"] = True
             if st.button("Rephrase"):
                 _reset(); st.rerun()
@@ -439,17 +452,32 @@ with tab_live:
                             assumption_rows = build_assumptions_rows(
                                 base_context)
                             takeaways = build_takeaways(deltas, analysis)
-                            explanation, explain_in, explain_out = \
-                                call_claude_explain(
-                                    p["request"], echo, headline, analysis,
-                                    held_constant, base_ctx_text, client=client)
+                            explained = call_claude_explain(
+                                p["request"], echo, headline, analysis,
+                                held_constant, base_ctx_text, client=client)
+                            explanation = explained.text
+                            served_by = explained.costed_model
 
-                            total_in = p["parse_tokens_in"] + explain_in
-                            total_out = p["parse_tokens_out"] + explain_out
+                            # The figure check on the takeaways and the
+                            # explanation (Step 9b): it flags, never blocks
+                            figure_flags = figures.check(
+                                figures.explained_text(takeaways, explanation),
+                                figures.single(
+                                    deltas, base_context=base_context,
+                                    changes=run_normalised, monthly=monthly,
+                                    quarterly=quarterly,
+                                    periods=base["forecast_periods"]))
+                            input_files = run_input_files()
+
+                            total_in = (p["parse_tokens_in"]
+                                        + explained.input_tokens)
+                            total_out = (p["parse_tokens_out"]
+                                         + explained.output_tokens)
 
                             rev = headline.get("Revenue")
                             ebit = headline.get("EBIT")
-                            cost_est = estimate_cost(total_in, total_out)
+                            cost_est = estimate_cost(total_in, total_out,
+                                                     model=served_by)
                             run = audit.record_run(
                                 p["request"], echo, audit.DRAFT,
                                 revenue_delta=(rev["delta"]
@@ -460,7 +488,10 @@ with tab_live:
                                 analysis_type=analysis,
                                 tokens_in=total_in,
                                 tokens_out=total_out,
-                                cost_estimate=cost_est)
+                                cost_estimate=cost_est,
+                                model=served_by,
+                                figure_flags=figure_flags,
+                                input_files=input_files)
 
                             st.session_state.result = {
                                 "request": p["request"],
@@ -475,6 +506,9 @@ with tab_live:
                                 "assumption_rows": assumption_rows,
                                 "tokens_in": total_in,
                                 "tokens_out": total_out,
+                                "model": served_by,
+                                "figure_flags": figure_flags,
+                                "input_files": input_files,
                                 "run_id": run["run_id"],
                             }
                             st.session_state.phase = "result"
@@ -610,9 +644,11 @@ with tab_live:
 
         render_explanation_cards(
             res["takeaways"], res["explanation"], res["held_constant"])
+        st.markdown(figure_box_html(res["figure_flags"]), unsafe_allow_html=True)
 
         if res.get("tokens_in") is not None:
-            st.caption(format_cost(res["tokens_in"], res["tokens_out"]))
+            st.caption(format_cost(res["tokens_in"], res["tokens_out"],
+                                   model=res["model"]))
 
         def _report(status_line):
             """The report as PDF bytes, with the sign-off status line."""
@@ -625,7 +661,9 @@ with tab_live:
                 res["assumption_rows"], res["takeaways"],
                 monthly=res.get("monthly"),
                 quarterly=res.get("quarterly"),
-                quarterly_ebit=_qe, status_line=status_line)
+                quarterly_ebit=_qe, status_line=status_line,
+                model=res["model"], figure_flags=res["figure_flags"],
+                input_files=res["input_files"])
 
         # Sign-off: the engine's own warnings for this run are what is
         # outstanding (the held-constant note above). The request last sent
@@ -660,4 +698,5 @@ if runs:
         if audit.signed_line(r):
             st.caption(audit.signed_line(r))
         if r.get("tokens_in") is not None:
-            st.caption(format_cost(r["tokens_in"], r["tokens_out"]))
+            st.caption(format_cost(r["tokens_in"], r["tokens_out"],
+                                   model=r.get("model")))

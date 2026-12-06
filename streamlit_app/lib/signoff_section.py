@@ -22,13 +22,17 @@ import streamlit as st
 from src.signoff import (
     SCOPE_NOTE, STALE_CAPTION, WORD_HELP, WORD_LABEL, pdf_status_line, sign_off,
 )
+from src import figures, lineage
 from streamlit_app.lib import audit
+from streamlit_app.lib.figure_box import figure_box_html
 from streamlit_app.lib.theme import status_chip_html
 
 # What signing means, under the heading (the same on both pages)
 SENTENCE = ("Signing says you have read the result against the figures above. "
-            "The figures come from Python. This version does not check the "
-            "numbers in the model's wording.")
+            "The figures come from Python. The figure check flags numbers and "
+            "direction words in the model's wording that the figures do not "
+            "support; it never blocks, and signing acknowledges every flag "
+            "listed below.")
 
 
 def fingerprint(result):
@@ -63,6 +67,15 @@ def _keep_name(prefix):
         prefix + "reviewer", "")
 
 
+def _links(result):
+    """What the sign-off record links (Step 9): the figure check's flags on
+    the explanation, the run's input files, and the explanation's SHA-256."""
+    return lineage.signoff_links(
+        flags=figures.flag_records(result.get("figure_flags") or []),
+        input_files_used=result.get("input_files") or {},
+        signed_text=result.get("explanation") or "")
+
+
 def _sign_off(prefix, result, outstanding):
     """The Sign off button (on_click). The rule decides; the page keeps the
     sign-off, the result it was signed for, and its audit row."""
@@ -76,7 +89,7 @@ def _sign_off(prefix, result, outstanding):
         return
     st.session_state[prefix + "signed_off"] = signed
     st.session_state[prefix + "signed_for"] = fingerprint(result)
-    audit.sign_run(result.get("run_id"), signed, outstanding)
+    audit.sign_run(result.get("run_id"), signed, outstanding, _links(result))
 
 
 def _download(build_pdf, signed, file_name, unavailable, key):
@@ -124,6 +137,9 @@ def render_signoff(prefix, result, outstanding, build_pdf, *, file_name,
                               in enumerate(outstanding, start=1)))
     else:
         st.markdown("Nothing is outstanding.")
+    # The figure check's flags, each acknowledged by signing (Step 9b)
+    st.markdown(figure_box_html(result.get("figure_flags") or []),
+                unsafe_allow_html=True)
     if prefix + "reviewer" not in st.session_state and \
             prefix + "reviewer_kept" in st.session_state:
         st.session_state[prefix + "reviewer"] = st.session_state[prefix + "reviewer_kept"]

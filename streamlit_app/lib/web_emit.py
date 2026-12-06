@@ -23,7 +23,8 @@ from reportlab.platypus import (
 from src.step6_explainer import (
     _cover_block, _section_header, _assumptions_table, _delta_table,
     _held_constant_box, _takeaways_box, _monthly_table, _quarterly_table,
-    _three_case_story,
+    _three_case_story, _figure_check_section, _input_files_section,
+    csv_hash_footer,
     clean_markdown, pdf_safe, signed_money,
     S_BODY, S_BODY_JUST, S_META, RULE_COLOR, DARK_BLUE,
 )
@@ -46,12 +47,16 @@ def _status_paragraph(status_line):
 def scenario_pdf_bytes(request, echo, deltas, analysis_type, held_constant,
                        explanation, assumption_rows, takeaways,
                        monthly=None, quarterly=None, quarterly_ebit=None,
-                       status_line=None):
+                       status_line=None, *, model=None, figure_flags=None,
+                       input_files=None):
     """Build the single-scenario report and return it as PDF bytes for a
     download button. Reuses the exact story-builders the CLI PDF uses; only
     the output target (a BytesIO buffer) and the skipped audit-file mutation
     differ. status_line is the live run's sign-off status (DRAFT or FINAL),
-    printed under the cover; left as None, nothing is added."""
+    printed under the cover; left as None, nothing is added. Step 9: model
+    is the model that served the run (None is config's MODEL); after the
+    held-constant box come the figure check's flags and the input files with
+    the first 12 characters of each SHA-256."""
     now = datetime.now(timezone.utc)
     ts_log = now.isoformat()
     buffer = BytesIO()
@@ -154,12 +159,14 @@ def scenario_pdf_bytes(request, echo, deltas, analysis_type, held_constant,
     story.append(Spacer(1, 0.1 * cm))
     story.append(_held_constant_box(held_constant))
     story.append(Spacer(1, 0.4 * cm))
+    story.extend(_figure_check_section(figure_flags))
+    story.extend(_input_files_section(input_files))
     story.append(HRFlowable(width="100%", thickness=0.5, color=RULE_COLOR))
     story.append(Spacer(1, 0.15 * cm))
     story.append(Paragraph(
         "Scenario Modelling Copilot  ·  {}  ·  {}  ·  The request is parsed by "
         "the model, validated and computed deterministically, then explained. "
-        "Figures are illustrative.".format(MODEL, ts_log[:10]), S_META))
+        "Figures are illustrative.".format(model or MODEL, ts_log[:10]), S_META))
 
     doc = SimpleDocTemplate(
         buffer, pagesize=A4,
@@ -171,14 +178,17 @@ def scenario_pdf_bytes(request, echo, deltas, analysis_type, held_constant,
 
 
 def three_case_pdf_bytes(spreads, delta_rows, explanation, takeaways,
-                         basis_text, case_monthly=None, status_line=None):
+                         basis_text, case_monthly=None, status_line=None,
+                         *, model=None, figure_flags=None, input_files=None):
     """Build the three-case report and return it as PDF bytes. Reuses the same
     shared story builder the CLI PDF uses; only the output target differs.
     status_line is the live run's sign-off status (DRAFT or FINAL), printed
-    under the cover; left as None, nothing is added."""
+    under the cover; left as None, nothing is added. Step 9: model, the
+    figure check's flags and the input files, as the CLI's report."""
     buffer = BytesIO()
     story = _three_case_story(spreads, delta_rows, explanation, takeaways,
-                              basis_text)
+                              basis_text, model=model or MODEL,
+                              figure_flags=figure_flags, input_files=input_files)
 
     if case_monthly:
         PAGE_W = A4[0] - 4 * cm
@@ -206,8 +216,10 @@ def three_case_pdf_bytes(spreads, delta_rows, explanation, takeaways,
     return buffer.getvalue()
 
 
-def three_case_csv_bytes(delta_rows):
-    """Build the three-case CSV and return it as bytes for a download button."""
+def three_case_csv_bytes(delta_rows, input_files=None):
+    """Build the three-case CSV and return it as bytes for a download button.
+    Step 9c: the input files and their full SHA-256 follow the table, as in
+    the CLI's CSV (None hashes the five input files in config.py)."""
     import csv
     from io import StringIO
     from src.step6_explainer import CASE_NAMES
@@ -223,4 +235,6 @@ def three_case_csv_bytes(delta_rows):
             row[case.lower()] = round(r[case], 2)
             row[case.lower() + "_delta"] = round(r[case + "_delta"], 2)
         w.writerow(row)
-    return buf.getvalue().encode("utf-8")
+    # The csv module ends its rows with \r\n; the footer's rows end the same way
+    footer = csv_hash_footer(input_files).replace("\n", "\r\n")
+    return (buf.getvalue() + footer).encode("utf-8")

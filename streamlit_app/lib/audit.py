@@ -10,11 +10,16 @@
 #
 # A web record is smaller than the CLI's (write_audit): the request, the
 # interpretation, a status, the deltas, what was held constant and the
-# tokens. It has no input fingerprint, no model id and no parsed values. A
+# tokens, with no parsed values. Since Step 9 a finished run's record also
+# keeps the model that served it and the effort, the input files with their
+# SHA-256 (input_files, the same hashes as the CLI's), and the figure
+# check's flags on the explanation (figure_check, with checks_sha256). A
 # finished run is a DRAFT until a named reviewer signs it off in the page's
 # Sign-off section (the rule is src/signoff.py); its row then becomes FINAL
-# and carries the sign-off: who, when, and the warnings shown at sign-off.
-# The CLI's own sign-off is review.py.
+# and carries the sign-off: who, when, the warnings shown at sign-off, every
+# figure-check flag acknowledged (acknowledged_flags), the input files and
+# the SHA-256 of the explanation signed (signed_text_sha256). The CLI's own
+# sign-off is review.py.
 # =============================================================================
 
 import streamlit as st
@@ -36,9 +41,12 @@ def _ensure_store():
 def record_run(raw_request, interpretation, status,
                revenue_delta=None, ebit_delta=None, held_constant=None,
                analysis_type=None, extra=None,
-               tokens_in=None, tokens_out=None, cost_estimate=None):
+               tokens_in=None, tokens_out=None, cost_estimate=None,
+               model=None, figure_flags=None, input_files=None):
     """Append one run to this session's audit trail. status is DRAFT for a
-    finished run, or refused or caution for a request that did not run."""
+    finished run, or refused or caution for a request that did not run.
+    Step 9: model is the model that served the run; a finished run passes
+    its figure check's flags (figure_flags) and its input_files."""
     _ensure_store()
     run = {
         "run_id":        datetime.now(timezone.utc).isoformat(),
@@ -53,21 +61,32 @@ def record_run(raw_request, interpretation, status,
         "tokens_out":    tokens_out,
         "cost_estimate": cost_estimate,
     }
+    if model is not None:
+        from config import EFFORT
+        run.update({"model": model, "effort": EFFORT})
+    if input_files is not None:
+        run["input_files"] = dict(input_files)
+    if figure_flags is not None:
+        from src import figures
+        run.update(figures.figure_check_record(figure_flags))
     if extra:
         run.update(extra)
     st.session_state["audit_runs"].append(run)
     return run
 
 
-def sign_run(run_id, signed, acknowledged):
+def sign_run(run_id, signed, acknowledged, links=None):
     """Record a sign-off on the finished run it was made for: the row's status
     becomes FINAL and it gains signed.record(acknowledged), the name, the time
-    and the warnings shown at sign-off. Returns the row, or None when the run
-    is not in this session's list."""
+    and the warnings shown at sign-off, and the links (Step 9:
+    src/lineage.py's signoff_links, the flags acknowledged, the input files
+    and the signed text's SHA-256). Returns the row, or None when the run is
+    not in this session's list."""
     _ensure_store()
     for run in reversed(st.session_state["audit_runs"]):
         if run["run_id"] == run_id:
             run.update(signed.record(acknowledged))
+            run.update(links or {})
             return run
     return None
 

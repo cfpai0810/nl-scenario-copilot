@@ -32,7 +32,17 @@ from src.step5_scenario_engine import (
 )
 from src.step6_explainer import (
     call_claude_explain, write_audit, write_pdf, export_deltas_csv,
+    run_input_files,
 )
+from src import figures
+
+
+def print_figure_box(flags):
+    """The figure check's box on the command line, after the text it read:
+    one line per flag, or the line that says nothing was flagged."""
+    print("\n{}:".format(figures.BOX_TITLE.upper()))
+    for line in figures.box_lines(flags):
+        print("  - {}".format(line))
 
 
 # =============================================================================
@@ -78,8 +88,8 @@ def run_scenario(request, base, ask=input, confirm=input):
     print("=" * 64)
 
     # STEP 1: parse
-    scenario, ptok_in, ptok_out = call_claude_parse(
-        request, base["forecast_periods"])
+    scenario, parsed_by = call_claude_parse(request, base["forecast_periods"])
+    ptok_in, ptok_out = parsed_by.input_tokens, parsed_by.output_tokens
     if scenario is None or not scenario.get("changes"):
         print("[STOP] Nothing to run. Could not parse a valid scenario.")
         return None
@@ -146,12 +156,15 @@ def run_scenario(request, base, ask=input, confirm=input):
     # STEP 4: explain (base context first, so the direction of the numbers is clear)
     from src.step6_explainer import (
         build_base_context_text, build_assumptions_rows, build_takeaways,
+        build_monthly_rows,
     )
     base_context_text = build_base_context_text(base_context)
     assumption_rows   = build_assumptions_rows(base_context)
     takeaways         = build_takeaways(deltas, analysis_type)
-    explanation, etok_in, etok_out = call_claude_explain(
+    explained = call_claude_explain(
         request, echo, headline, analysis_type, held_constant, base_context_text)
+    explanation = explained.text
+    etok_in, etok_out = explained.input_tokens, explained.output_tokens
     print("\n" + "=" * 64)
     print("EXPLANATION ({})".format(analysis_type))
     print("=" * 64)
@@ -163,14 +176,29 @@ def run_scenario(request, base, ask=input, confirm=input):
         for t in takeaways:
             print("  - {}".format(t))
 
+    # The figure check on the takeaways and the explanation (Step 9b): it
+    # flags for the reviewer and never blocks
+    run_figures = figures.single(
+        deltas, base_context=base_context, changes=normalised,
+        monthly=build_monthly_rows(base_pnl, scenario_pnl, base["forecast_periods"]),
+        periods=base["forecast_periods"])
+    figure_flags = figures.check(
+        figures.explained_text(takeaways, explanation), run_figures)
+    print_figure_box(figure_flags)
+
     # audit, then the report and the working artefact
+    input_files = run_input_files()
     write_audit(request, scenario, normalised, classification,
                 analysis_type, headline, held_constant,
                 parse_tokens=ptok_in + ptok_out,
                 explain_tokens=etok_in + etok_out,
-                outcome="completed")
-    write_pdf(request, echo, deltas, analysis_type, held_constant, explanation, assumption_rows, takeaways)
-    export_deltas_csv(deltas, request, echo, held_constant)
+                outcome="completed", model=explained.costed_model,
+                explanation=explanation, figure_flags=figure_flags,
+                input_files=input_files)
+    write_pdf(request, echo, deltas, analysis_type, held_constant, explanation, assumption_rows, takeaways,
+              model=explained.costed_model, figure_flags=figure_flags,
+              input_files=input_files)
+    export_deltas_csv(deltas, request, echo, held_constant, input_files=input_files)
 
     return {"deltas": deltas, "explanation": explanation,
             "analysis_type": analysis_type, "held_constant": held_constant}
@@ -192,7 +220,7 @@ from src.step7_scenario_spread import (
 )
 from src.step8_three_case import (
     run_three_case, multi_case_deltas, case_ebit_summary, spread_base_for,
-    CASE_ORDER,
+    build_case_monthly_ebit, CASE_ORDER,
 )
 
 PRESETS = {
@@ -434,16 +462,30 @@ def path_three_case(base, ask=input, confirm=input):
         for t in takeaways:
             print("  - {}".format(t))
 
-        explanation, _, _ = call_claude_explain_three_case(rows, spreads, basis_text)
+        explained = call_claude_explain_three_case(rows, spreads, basis_text)
+        explanation = explained.text
         print("\n" + "=" * 64)
         print("ANALYSIS")
         print("=" * 64)
         print(explanation)
         print("=" * 64)
 
-        write_three_case_audit(spreads, rows, basis_text)
-        write_three_case_pdf(spreads, rows, explanation, takeaways, basis_text)
-        export_three_case_csv(rows)
+        # The figure check on the takeaways and the analysis (Step 9b)
+        run_figures = figures.three_case(
+            rows, spreads,
+            case_monthly=build_case_monthly_ebit(results, base["forecast_periods"]))
+        figure_flags = figures.check(
+            figures.explained_text(takeaways, explanation), run_figures)
+        print_figure_box(figure_flags)
+
+        input_files = run_input_files()
+        write_three_case_audit(spreads, rows, basis_text,
+                               model=explained.costed_model, explanation=explanation,
+                               figure_flags=figure_flags, input_files=input_files)
+        write_three_case_pdf(spreads, rows, explanation, takeaways, basis_text,
+                             model=explained.costed_model, figure_flags=figure_flags,
+                             input_files=input_files)
+        export_three_case_csv(rows, input_files=input_files)
         return
 
 

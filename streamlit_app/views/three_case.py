@@ -33,13 +33,17 @@ from streamlit_app.lib.example_three_case import THREE_CASE_EXAMPLE
 from streamlit_app.lib.cost import estimate_cost, format_cost
 from streamlit_app.lib.charts import build_three_case_chart, chart_png_bytes
 from streamlit_app.lib.explanation_cards import render_explanation_cards
+from streamlit_app.lib.figure_box import figure_box_html
 from streamlit_app.lib.signoff_section import current_signoff, render_signoff
 
 from config import (
     LINE_ITEMS, DRIVER_DIRECTION, SCHEDULE_DRIVER_TYPES,
-    PRESET_BANDS, EBIT_LABEL, CURRENCY_SYMBOL,
+    PRESET_BANDS, EBIT_LABEL, CURRENCY_SYMBOL, EXAMPLE_MODEL,
 )
-from src.step6_explainer import format_case_value, signed_money, delta_color_for
+from src import figures
+from src.step6_explainer import (
+    format_case_value, signed_money, delta_color_for, run_input_files,
+)
 from src.step7_scenario_spread import derive_spread, preset_spread, history_rates_for
 from src.step8_three_case import (
     run_three_case, multi_case_deltas, case_ebit_summary, spread_base_for,
@@ -156,8 +160,14 @@ with tab_example:
 
     render_explanation_cards(ex.get("takeaways"), ex["explanation"])
 
+    # The figure check on the stored takeaways and analysis (Step 9b)
+    st.markdown(figure_box_html(figures.check(
+        figures.explained_text(ex.get("takeaways"), ex["explanation"]),
+        figures.three_case_example(ex))), unsafe_allow_html=True)
+
     if ex.get("tokens_in") is not None:
-        st.caption(format_cost(ex["tokens_in"], ex["tokens_out"]))
+        st.caption(format_cost(ex["tokens_in"], ex["tokens_out"],
+                               model=EXAMPLE_MODEL))
 
 # ── Live path ────────────────────────────────────────────────────────────────
 with tab_live:
@@ -326,11 +336,23 @@ with tab_live:
                             delta_rows, list(spreads.keys()))
                         basis_text = "; ".join(
                             sorted({sp["basis"] for sp in spreads.values()}))
-                        explanation, explain_in, explain_out = \
-                            call_claude_explain_three_case(
-                                delta_rows, spreads, basis_text, client=client)
+                        explained = call_claude_explain_three_case(
+                            delta_rows, spreads, basis_text, client=client)
+                        explanation = explained.text
+                        explain_in = explained.input_tokens
+                        explain_out = explained.output_tokens
+                        served_by = explained.costed_model
 
-                        cost_est = estimate_cost(explain_in, explain_out)
+                        # The figure check on the takeaways and the analysis
+                        # (Step 9b): it flags, never blocks
+                        figure_flags = figures.check(
+                            figures.explained_text(takeaways, explanation),
+                            figures.three_case(delta_rows, spreads,
+                                               case_monthly=case_monthly))
+                        input_files = run_input_files()
+
+                        cost_est = estimate_cost(explain_in, explain_out,
+                                                 model=served_by)
                         run = audit.record_run(
                             "Three-case: " + ", ".join(line_items),
                             "Flexed {} across three cases".format(
@@ -341,7 +363,10 @@ with tab_live:
                             analysis_type="three-case",
                             tokens_in=explain_in,
                             tokens_out=explain_out,
-                            cost_estimate=cost_est)
+                            cost_estimate=cost_est,
+                            model=served_by,
+                            figure_flags=figure_flags,
+                            input_files=input_files)
 
                         st.session_state.tc_result = {
                             "spreads": spreads,
@@ -354,6 +379,9 @@ with tab_live:
                             "line_items": line_items,
                             "tokens_in": explain_in,
                             "tokens_out": explain_out,
+                            "model": served_by,
+                            "figure_flags": figure_flags,
+                            "input_files": input_files,
                             "run_id": run["run_id"],
                         }
                         st.session_state.tc_phase = "result"
@@ -406,13 +434,16 @@ with tab_live:
         st.divider()
 
         render_explanation_cards(res["takeaways"], res["explanation"])
+        st.markdown(figure_box_html(res["figure_flags"]), unsafe_allow_html=True)
 
         if res.get("tokens_in") is not None:
-            st.caption(format_cost(res["tokens_in"], res["tokens_out"]))
+            st.caption(format_cost(res["tokens_in"], res["tokens_out"],
+                                   model=res["model"]))
 
         # The data stays a plain download; the report moves into Sign-off
         try:
-            csv_data = three_case_csv_bytes(res["delta_rows"])
+            csv_data = three_case_csv_bytes(res["delta_rows"],
+                                            input_files=res["input_files"])
             st.download_button(
                 "Download data (CSV)", data=csv_data,
                 file_name="three_case_deltas.csv",
@@ -425,7 +456,9 @@ with tab_live:
             return three_case_pdf_bytes(
                 res["spreads"], res["delta_rows"], res["explanation"],
                 res["takeaways"], res["basis_text"],
-                case_monthly=res.get("case_monthly"), status_line=status_line)
+                case_monthly=res.get("case_monthly"), status_line=status_line,
+                model=res["model"], figure_flags=res["figure_flags"],
+                input_files=res["input_files"])
 
         # Sign-off: the engine's own warning for these cases is what is
         # outstanding (a narrow spread, said when the cases were set). No
@@ -458,4 +491,5 @@ if runs:
         if audit.signed_line(r):
             st.caption(audit.signed_line(r))
         if r.get("tokens_in") is not None:
-            st.caption(format_cost(r["tokens_in"], r["tokens_out"]))
+            st.caption(format_cost(r["tokens_in"], r["tokens_out"],
+                                   model=r.get("model")))

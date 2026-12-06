@@ -12,7 +12,6 @@
 # =============================================================================
 
 import json
-import hashlib
 import re
 import anthropic
 import pandas as pd
@@ -28,11 +27,65 @@ from reportlab.platypus      import (
 )
 
 from config import (
-    ANTHROPIC_API_KEY, MODEL, MAX_TOKENS, OUTPUT_DIR, AUDIT_LOG, DEFAULT_ENTITY,
+    ANTHROPIC_API_KEY, MODEL, EFFORT, OUTPUT_DIR, AUDIT_LOG, DEFAULT_ENTITY,
     ACTUALS_FILE, DRIVERS_FILE, OPERATIONAL_FILE, HEADCOUNT_FILE, CUSTOMER_FILE,
     EBIT_LABEL, LINE_ITEMS, SCHEDULE_DRIVER_TYPES,
     CURRENCY_CODE, CURRENCY_SYMBOL, COGS_ITEMS, OPEX_ITEMS,
 )
+from src import figures, lineage
+from src.hashing import file_sha256
+from src.model_call import call_model, text_of
+
+
+def input_paths():
+    """The five input files every run reads, in the order it reads them."""
+    return [ACTUALS_FILE, DRIVERS_FILE, OPERATIONAL_FILE, HEADCOUNT_FILE,
+            CUSTOMER_FILE]
+
+
+def run_input_files():
+    """input_files for a run (Step 9c): each input file's path, as the audit
+    keys it, mapped to the SHA-256 of its raw bytes (src/hashing.py)."""
+    return lineage.input_files(input_paths())
+
+
+def _input_hashes():
+    """The audit's older input_hashes field, from the same one hash."""
+    return {key: "sha256:" + file_sha256(path) for key, path in (
+        ("actuals", ACTUALS_FILE), ("drivers", DRIVERS_FILE),
+        ("operational", OPERATIONAL_FILE), ("headcount", HEADCOUNT_FILE),
+        ("customer", CUSTOMER_FILE))}
+
+
+def _figure_check_section(figure_flags):
+    """The report's figure check section (Step 9b): one line per flag, or
+    the line that says nothing was flagged."""
+    out = [_section_header(figures.BOX_TITLE.upper()), Spacer(1, 0.2 * cm)]
+    for line in figures.box_lines(figure_flags or []):
+        out.append(Paragraph(pdf_safe(line), S_BODY))
+        out.append(Spacer(1, 0.1 * cm))
+    out.append(Spacer(1, 0.3 * cm))
+    return out
+
+
+def _input_files_section(input_files):
+    """The report's input files (Step 9c), each with the first 12 characters
+    of its SHA-256; the audit line and the CSV carry them in full."""
+    files = input_files if input_files is not None else run_input_files()
+    out = [_section_header("INPUT FILES"), Spacer(1, 0.2 * cm)]
+    for path, sha in files.items():
+        out.append(Paragraph("{}  SHA-256 {}".format(
+            pdf_safe(path), lineage.short(sha)), S_BODY))
+    out.append(Spacer(1, 0.4 * cm))
+    return out
+
+
+def csv_hash_footer(input_files=None):
+    """The CSV's input files (Step 9c): a blank line, then each input file
+    with its full SHA-256, after the table."""
+    files = input_files if input_files is not None else run_input_files()
+    return "\ninput_file,sha256\n" + "".join(
+        "{},{}\n".format(path, sha) for path, sha in files.items())
 
 # ── Page geometry and palette (same system as Projects 1 to 3) ────────────────
 PAGE_W = A4[0] - 4 * cm
@@ -379,33 +432,36 @@ def build_explain_prompt(request, echo, headline, analysis_type, held_constant, 
 
 def call_claude_explain(request, echo, headline, analysis_type,
                         held_constant, base_context_text, client=None):
-    """Call Claude to explain the result. Returns (text, tok_in, tok_out)."""
+    """Call the model to explain the result, through src/model_call.py.
+    Returns the call's CallResult, whose text is the explanation; a reply
+    with no text to show raises ModelCallFailed with its code."""
     client = client or globals().get("client")
     if client is None:
         raise RuntimeError("No Anthropic client available.")
     system_prompt, user_prompt = build_explain_prompt(
         request, echo, headline, analysis_type, held_constant, base_context_text)
     print("\n[..] Explaining result with Claude...")
-    response = client.messages.create(
-        model=MODEL, max_tokens=MAX_TOKENS,
-        system=system_prompt,
-        messages=[{"role": "user", "content": user_prompt}],
-    )
-    text = response.content[0].text
-    return text, response.usage.input_tokens, response.usage.output_tokens
+    result = call_model(client, system=system_prompt, user=user_prompt)
+    text_of(result)
+    return result
 
 
 def write_audit(request, parsed, normalised, classification, analysis_type,
                 headline, held_constant, parse_tokens=None,
-                explain_tokens=None, stop_reason=None, outcome="completed"):
+                explain_tokens=None, stop_reason=None, outcome="completed",
+                *, model=MODEL, explanation=None, figure_flags=(),
+                input_files=None):
     """Append one audit record. outcome is completed, refused, ambiguous, or
-    cancelled, so a request that never ran still leaves a trace."""
+    cancelled, so a request that never ran still leaves a trace.
+
+    Step 9: model is the model that served the run; input_files maps each
+    input file to its SHA-256 (None hashes the five input files in
+    config.py); with an explanation, the record keeps its SHA-256 and the
+    figure check's flags on it (figure_check) with checks_sha256."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
-
-    def file_hash(path):
-        with open(path, "rb") as fh:
-            return "sha256:" + hashlib.sha256(fh.read()).hexdigest()
+    if input_files is None:
+        input_files = run_input_files()
 
     headline = headline or {}
     rev  = headline.get("Revenue")
@@ -430,22 +486,21 @@ def write_audit(request, parsed, normalised, classification, analysis_type,
         "revenue_delta":   rev["delta"]  if rev  else None,
         "ebit_delta":      ebit["delta"] if ebit else None,
         "held_constant":   held_constant,
-        "model":           MODEL,
+        "model":           model,
+        "effort":          EFFORT,
         "parse_tokens":    parse_tokens,
         "explain_tokens":  explain_tokens,
         "stop_reason":     stop_reason,
         "pdf_file":        None,
         "csv_file":        None,
-        "input_hashes": {
-            "actuals":     file_hash(ACTUALS_FILE),
-            "drivers":     file_hash(DRIVERS_FILE),
-            "operational": file_hash(OPERATIONAL_FILE),
-            "headcount":   file_hash(HEADCOUNT_FILE),
-            "customer":    file_hash(CUSTOMER_FILE),
-        },
+        "input_hashes":    _input_hashes(),
+        "input_files":     dict(input_files),
         "requires_review": requires_review,
         "human_reviewed":  False,
     }
+    if explanation is not None:
+        audit["explanation_sha256"] = lineage.text_sha256(explanation)
+        audit.update(figures.figure_check_record(figure_flags))
     with open(AUDIT_LOG, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(audit) + "\n")
     print("\n[OK] Audit record written ({})".format(outcome))
@@ -694,9 +749,12 @@ def _update_audit_field(field, value):
     AUDIT_LOG.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def write_pdf(request, echo, deltas, analysis_type, held_constant, explanation, assumption_rows, takeaways):
+def write_pdf(request, echo, deltas, analysis_type, held_constant, explanation, assumption_rows, takeaways,
+              *, model=MODEL, figure_flags=None, input_files=None):
     """Build the scenario report: cover, the parse, the base vs scenario delta
-    table, the explanation, and the held-constant box."""
+    table, the explanation, and the held-constant box. Step 9: then the
+    figure check's flags and the input files with their hashes; model is the
+    model that served the run."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     now      = datetime.now(timezone.utc)
     ts_file  = now.strftime("%Y-%m-%d_%H-%M-%S")
@@ -761,13 +819,15 @@ def write_pdf(request, echo, deltas, analysis_type, held_constant, explanation, 
     story.append(Spacer(1, 0.3 * cm))
     story.append(_held_constant_box(held_constant))
     story.append(Spacer(1, 0.4 * cm))
+    story.extend(_figure_check_section(figure_flags))
+    story.extend(_input_files_section(input_files))
 
     story.append(HRFlowable(width="100%", thickness=0.5, color=RULE_COLOR))
     story.append(Spacer(1, 0.15 * cm))
     story.append(Paragraph(
         "NL Scenario Modelling Copilot  ·  {}  ·  {}  ·  The request is parsed "
         "by AI, validated and computed deterministically, then explained. "
-        "Figures are illustrative.".format(MODEL, ts_log[:10]), S_META))
+        "Figures are illustrative.".format(model, ts_log[:10]), S_META))
 
     doc = SimpleDocTemplate(
         str(pdf_path), pagesize=A4,
@@ -781,9 +841,10 @@ def write_pdf(request, echo, deltas, analysis_type, held_constant, explanation, 
     return pdf_path
 
 
-def export_deltas_csv(deltas, request, echo, held_constant):
+def export_deltas_csv(deltas, request, echo, held_constant, *, input_files=None):
     """Export the full P&L delta as the working artefact. Uses pandas to_csv
-    so any commas are quoted correctly."""
+    so any commas are quoted correctly. Step 9c: the input files and their
+    full SHA-256 follow the table."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     now      = datetime.now(timezone.utc)
     ts_file  = now.strftime("%Y-%m-%d_%H-%M-%S")
@@ -799,7 +860,8 @@ def export_deltas_csv(deltas, request, echo, held_constant):
             "pct":      "" if d["pct"] is None else round(d["pct"], 4),
         })
     df = pd.DataFrame(rows)
-    df.to_csv(csv_path, index=False)
+    csv_path.write_bytes((df.to_csv(index=False, lineterminator="\n")
+                          + csv_hash_footer(input_files)).encode("utf-8"))
     _update_audit_field("csv_file", str(csv_path))
 
     print("[OK] Deltas CSV exported")
@@ -953,7 +1015,9 @@ def build_three_case_takeaways(delta_rows, driver_names):
 
 
 def call_claude_explain_three_case(delta_rows, spreads, basis_text, client=None):
-    """Claude narrates across the three cases. Numbers already computed."""
+    """The model narrates across the three cases; the numbers are already
+    computed. Through src/model_call.py: returns the CallResult, whose text
+    is the explanation; a reply with no text raises ModelCallFailed."""
     client = client or globals().get("client")
     if client is None:
         raise RuntimeError("No Anthropic client available.")
@@ -997,18 +1061,18 @@ def call_claude_explain_three_case(delta_rows, spreads, basis_text, client=None)
     )
 
     print("\n[..] Explaining the three cases with Claude...")
-    response = client.messages.create(
-        model=MODEL, max_tokens=MAX_TOKENS,
-        system=system_prompt,
-        messages=[{"role": "user", "content": user_prompt}],
-    )
-    return response.content[0].text, response.usage.input_tokens, response.usage.output_tokens
+    result = call_model(client, system=system_prompt, user=user_prompt)
+    text_of(result)
+    return result
 
 
-def _three_case_story(spreads, delta_rows, explanation, takeaways, basis_text):
+def _three_case_story(spreads, delta_rows, explanation, takeaways, basis_text,
+                      *, model=MODEL, figure_flags=None, input_files=None):
     """Build the reportlab story (list of flowables) for the three-case report.
     Shared by write_three_case_pdf (CLI, writes to file) and
-    three_case_pdf_bytes (web, writes to BytesIO)."""
+    three_case_pdf_bytes (web, writes to BytesIO). Step 9: after the
+    explanation, the figure check's flags and the input files with their
+    hashes; model is the model that served the run."""
     now = datetime.now(timezone.utc)
     ts_log = now.isoformat()
     ebit_row = next((r for r in delta_rows if r["line"] == EBIT_LABEL), None)
@@ -1048,22 +1112,28 @@ def _three_case_story(spreads, delta_rows, explanation, takeaways, basis_text):
         if para:
             story.append(Paragraph(para, S_BODY_JUST))
             story.append(Spacer(1, 0.22 * cm))
+    story.append(Spacer(1, 0.2 * cm))
+    story.extend(_figure_check_section(figure_flags))
+    story.extend(_input_files_section(input_files))
 
     story.append(HRFlowable(width="100%", thickness=0.5, color=RULE_COLOR))
     story.append(Spacer(1, 0.15 * cm))
     story.append(Paragraph(
         "NL Scenario Modelling Copilot  ·  {}  ·  {}  ·  Cases are set "
         "deterministically and computed by the model; the commentary explains "
-        "them. Figures are illustrative.".format(MODEL, ts_log[:10]), S_META))
+        "them. Figures are illustrative.".format(model, ts_log[:10]), S_META))
     return story
 
 
-def write_three_case_pdf(spreads, delta_rows, explanation, takeaways, basis_text):
+def write_three_case_pdf(spreads, delta_rows, explanation, takeaways, basis_text,
+                         *, model=MODEL, figure_flags=None, input_files=None):
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     ts_file = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
     pdf_path = OUTPUT_DIR / "three_case_{}.pdf".format(ts_file)
 
-    story = _three_case_story(spreads, delta_rows, explanation, takeaways, basis_text)
+    story = _three_case_story(spreads, delta_rows, explanation, takeaways, basis_text,
+                              model=model, figure_flags=figure_flags,
+                              input_files=input_files)
 
     doc = SimpleDocTemplate(
         str(pdf_path), pagesize=A4,
@@ -1076,7 +1146,9 @@ def write_three_case_pdf(spreads, delta_rows, explanation, takeaways, basis_text
     return pdf_path
 
 
-def export_three_case_csv(delta_rows):
+def export_three_case_csv(delta_rows, *, input_files=None):
+    """The three-case CSV; Step 9c: the input files and their full SHA-256
+    follow the table."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     ts_file  = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
     csv_path = OUTPUT_DIR / "three_case_{}.csv".format(ts_file)
@@ -1087,20 +1159,23 @@ def export_three_case_csv(delta_rows):
             row[case.lower()]                = round(r[case], 2)
             row[case.lower() + "_delta"]     = round(r[case + "_delta"], 2)
         rows.append(row)
-    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    csv_path.write_bytes((pd.DataFrame(rows).to_csv(index=False, lineterminator="\n")
+                          + csv_hash_footer(input_files)).encode("utf-8"))
     _update_audit_field("csv_file", str(csv_path))
     print("[OK] CSV exported")
     print("     CSV:  {}".format(csv_path.name))
     return csv_path
 
 
-def write_three_case_audit(spreads, delta_rows, basis_text):
+def write_three_case_audit(spreads, delta_rows, basis_text, *, model=MODEL,
+                           explanation=None, figure_flags=(), input_files=None):
+    """Append the three-case run's audit record. Step 9: as write_audit, the
+    model that served it, input_files and, with an explanation, its SHA-256
+    and the figure check's flags."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
-
-    def file_hash(path):
-        with open(path, "rb") as fh:
-            return "sha256:" + hashlib.sha256(fh.read()).hexdigest()
+    if input_files is None:
+        input_files = run_input_files()
 
     ebit = next((r for r in delta_rows if r["line"] == EBIT_LABEL), None)
     audit = {
@@ -1116,7 +1191,8 @@ def write_three_case_audit(spreads, delta_rows, basis_text):
         "ebit_pessimistic":  ebit["Pessimistic"] if ebit else None,
         "ebit_realistic":    ebit["Realistic"] if ebit else None,
         "ebit_optimistic":   ebit["Optimistic"] if ebit else None,
-        "model":         MODEL,
+        "model":         model,
+        "effort":        EFFORT,
         "held_constant": [
             "Drivers not selected do not move in this run.",
             "The realistic case is the base plan, so it matches the base by design.",
@@ -1125,16 +1201,14 @@ def write_three_case_audit(spreads, delta_rows, basis_text):
         ],
         "pdf_file":      None,
         "csv_file":      None,
-        "input_hashes": {
-            "actuals":     file_hash(ACTUALS_FILE),
-            "drivers":     file_hash(DRIVERS_FILE),
-            "operational": file_hash(OPERATIONAL_FILE),
-            "headcount":   file_hash(HEADCOUNT_FILE),
-            "customer":    file_hash(CUSTOMER_FILE),
-        },
+        "input_hashes":  _input_hashes(),
+        "input_files":   dict(input_files),
         "requires_review": True,
         "human_reviewed": False,
     }
+    if explanation is not None:
+        audit["explanation_sha256"] = lineage.text_sha256(explanation)
+        audit.update(figures.figure_check_record(figure_flags))
     with open(AUDIT_LOG, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(audit) + "\n")
     print("\n[OK] Audit record written")

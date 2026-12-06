@@ -16,6 +16,7 @@ import json
 from datetime import datetime, timezone
 
 from config import AUDIT_LOG
+from src.figures import NOTHING_TO_FLAG
 
 
 def _load_last_record():
@@ -75,6 +76,19 @@ def _show_assumptions(rec):
           "revenue, which is forecast on its own trend.")
 
 
+def _show_figure_check(rec):
+    """The figure check's flags on the explanation (Step 9b): signing
+    acknowledges each one. A run with no explanation shows nothing."""
+    if "figure_check" not in rec:
+        return
+    print("\n  FIGURES AND WORDS TO CHECK")
+    if rec["figure_check"]:
+        for flag in rec["figure_check"]:
+            print("    - {}".format(flag["reason"]))
+    else:
+        print("    - {}".format(NOTHING_TO_FLAG))
+
+
 def mark_reviewed(reviewer):
     rec, lines = _load_last_record()
     if rec is None:
@@ -100,6 +114,7 @@ def mark_reviewed(reviewer):
             print("  {}:   {}".format(label, path.split("\\")[-1].split("/")[-1]))
 
     _show_assumptions(rec)
+    _show_figure_check(rec)
 
     print("\nA scenario result is only valid within its assumptions.")
     answer = input("Have you read the assumptions above? [y/N]: ").strip().lower()
@@ -111,6 +126,15 @@ def mark_reviewed(reviewer):
     rec["reviewed_by"]           = reviewer
     rec["reviewed_at"]           = datetime.now(timezone.utc).isoformat()
     rec["assumptions_confirmed"] = True
+    # Step 9: the sign-off links up. It keeps every figure-check flag the
+    # reviewer acknowledges, the run's input files with their hashes (the
+    # record's own input_files), and the SHA-256 of the explanation signed
+    # (the run's own explanation_sha256). A line written before Step 9 has
+    # none of them, and keeps none.
+    if "figure_check" in rec:
+        rec["acknowledged_flags"] = list(rec["figure_check"])
+    if "explanation_sha256" in rec:
+        rec["signed_text_sha256"] = rec["explanation_sha256"]
     lines[-1] = json.dumps(rec)
     AUDIT_LOG.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
