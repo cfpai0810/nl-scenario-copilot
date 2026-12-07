@@ -21,6 +21,8 @@ if str(ROOT) not in sys.path:
 
 from streamlit_app.lib.theme import inject_css, header_html
 from streamlit_app.lib.key_gate import render_key_gate
+from streamlit_app.lib.cost import live_check_sentence
+from config import LIVE_CHECK
 
 
 def _home_page():
@@ -96,14 +98,12 @@ def _home_page():
         st.write(
             "What it costs. A single what-if makes two calls to Claude Sonnet, "
             "one to read your request and one to explain the result; a "
-            "three-case run makes one call, to explain the result. At the "
-            "rates set in this app, three US dollars per million input tokens "
-            "and fifteen per million output tokens, the worked single what-if "
-            "(1,926 input and 348 output tokens) costs about 1.1 US cents, and "
-            "the worked three-case run (327 input and 402 output tokens) about "
-            "0.7 US cents. It is a small amount, but it is not zero, so it is "
-            "worth setting a spending limit in the console if you plan to run "
-            "many.")
+            "three-case run makes one call, to explain the result. "
+            + live_check_sentence(LIVE_CHECK["single"], "a single what-if")
+            + " "
+            + live_check_sentence(LIVE_CHECK["three_case"], "a three-case run")
+            + " It is a small amount, but it is not zero, so it is worth "
+            "setting a spending limit in the console if you plan to run many.")
         st.write(
             "For a complete guide to running the tool on your own figures, "
             "including the data file layout and common pitfalls, see "

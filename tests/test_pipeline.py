@@ -3290,7 +3290,13 @@ class TestStep5aLook:
         assert after[0].type == "expander"
         assert after[0].label == "Using your own API key"
         assert after[0].proto.expanded is False
-        assert "1.1 US cents" in " ".join(m.value for m in after[0].markdown)
+        # Step 9h: its cost figures are the sentences built from the measured
+        # run
+        from config import LIVE_CHECK
+        from streamlit_app.lib.cost import live_check_sentence
+        inside = " ".join(m.value for m in after[0].markdown)
+        assert live_check_sentence(LIVE_CHECK["single"], "a single what-if") in inside
+        assert live_check_sentence(LIVE_CHECK["three_case"], "a three-case run") in inside
         assert [k.type for k in after[1:]] == ["divider", "caption"]
         assert after[2].value == ("Sample data only: Valencia Operations is a "
                                   "fictional company. All figures are illustrative.")

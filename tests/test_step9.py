@@ -14,7 +14,9 @@
 9e  the README and the How it's built page;
 9f  the fixed campaign spend sentence;
 9g  the live check's text and seconds, and the words that were no longer
-    true.
+    true;
+9h  the cost and time sentences built from the measured runs, and money
+    figures also registered as the prompts write them.
 
 No test reaches the network or needs a key: a fake client plays the model.
 """
@@ -982,3 +984,195 @@ class Test9gWords:
         assert ("a figure check flags any number or direction word in that wording "
                 "that the figures do not support. it never blocks, and signing "
                 "acknowledges every flag.") in home
+
+
+# =============================================================================
+# 9h.1: claims from the measured run, never typed by hand
+# =============================================================================
+
+# The owner's live check, as the verdict's section 2 table gives it: the
+# single what-if (the parse and the explanation) and one three-case run
+LIVE_CHECK = {
+    "single": {"date": "7 December 2026", "model": "claude-sonnet-5-5",
+               "input_tokens": 2679, "output_tokens": 707, "seconds": 7.1},
+    "three_case": {"date": "7 December 2026", "model": "claude-sonnet-5-5",
+                   "input_tokens": 447, "output_tokens": 462, "seconds": 3.6},
+}
+LIVE_SENTENCES = (
+    "On the sample, a single what-if on 7 December 2026 used 2,679 input and 707 "
+    "output tokens (thinking included), about 1.2 US cents at claude-sonnet-5-5's "
+    "rates, and the model took 7.1 seconds.",
+    "On the sample, a three-case run on 7 December 2026 used 447 input and 462 "
+    "output tokens (thinking included), about 0.6 US cents at claude-sonnet-5-5's "
+    "rates, and the model took 3.6 seconds.")
+WHAT = (("single", "a single what-if"), ("three_case", "a three-case run"))
+# A cost or time figure: US cents, a sub-unit amount of money, or seconds
+COST_OR_TIME = re.compile(r"US cents|\d\s*cents?\b|(?:EUR|USD|US\$|\$|\u20ac)\s?0\.\d|"
+                          r"\d+(?:\.\d+)?\s*seconds?\b", re.IGNORECASE)
+
+
+def _rebuilt(entry, what="a run"):
+    """The cost and time sentence, rebuilt here from a live check's entry and
+    config.py's rates: the cents exact in Decimal, rounded half up to one
+    decimal place; the seconds as measured, to one decimal place."""
+    from decimal import ROUND_HALF_UP, Decimal
+    from config import MODEL_RATES_USD_PER_MTOK
+    rate_in, rate_out = MODEL_RATES_USD_PER_MTOK[entry["model"]]
+    cents = ((Decimal(entry["input_tokens"]) * Decimal(str(rate_in))
+              + Decimal(entry["output_tokens"]) * Decimal(str(rate_out)))
+             / Decimal(10000)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    return ("On the sample, {} on {} used {:,} input and {:,} output tokens "
+            "(thinking included), about {} US cents at {}'s rates, and the model "
+            "took {:.1f} seconds.".format(what, entry["date"], entry["input_tokens"],
+                                          entry["output_tokens"], cents, entry["model"],
+                                          entry["seconds"]))
+
+
+def _source(path):
+    """A page's or README's text with adjacent string literals joined and
+    whitespace collapsed, case kept."""
+    text = re.sub(r"[\"']\s*\n\s*[\"']", "", path.read_text(encoding="utf-8"))
+    return " ".join(text.split())
+
+
+def _no_other_cost_or_time_figure(built, rendered):
+    """Every page's source and the README hold no cost or time figure but the
+    built sentences (lib/cost.py is the builder itself), and neither does
+    the rendered text given."""
+    # The scan finds the kinds of line Step 9 typed by hand
+    for typed in ("costs about 1.9 US cents", "costs about 2 US cents",
+                  "Approximately EUR 0.02.", "Under 15 seconds."):
+        assert COST_OR_TIME.search(typed), typed
+    places = [ROOT / "README.md"] + [path for path in sorted(APP_DIR.rglob("*.py"))
+                                     if path != APP_DIR / "lib" / "cost.py"]
+    found = {}
+    for path in places:
+        said = _source(path)
+        if path.name == "README.md":
+            # A README is static, so a built sentence there is text (P1's test
+            # holds it to the sentence built now). A page builds its sentence,
+            # so a copy typed on a page is found.
+            for sentence in built:
+                said = said.replace(sentence, "")
+        hits = COST_OR_TIME.findall(said)
+        if hits:
+            found[path.relative_to(ROOT).as_posix()] = hits
+    assert found == {}
+    for value in rendered:
+        for sentence in built:
+            value = value.replace(sentence, "")
+        assert not COST_OR_TIME.search(value), value
+
+
+def _home_markdown():
+    from streamlit.testing.v1 import AppTest
+    at = AppTest.from_file(str(APP_DIR / "Home.py"), default_timeout=180).run()
+    assert not at.exception
+    return [m.value for m in at.markdown]
+
+
+class Test9hClaimsFromTheMeasuredRun:
+    def test_live_check_is_the_measured_run(self):
+        import config
+        assert config.LIVE_CHECK == LIVE_CHECK
+        # The single what-if is its two calls, summed
+        assert (2135 + 544, 373 + 334) == (2679, 707)
+
+    def test_the_sentences_are_rebuilt_from_live_check_and_the_rates(self):
+        import config
+        from streamlit_app.lib.cost import live_check_cents, live_check_sentence
+        assert [str(live_check_cents(config.LIVE_CHECK[k])) for k, _ in WHAT] == ["1.2", "0.6"]
+        built = tuple(_rebuilt(config.LIVE_CHECK[k], what) for k, what in WHAT)
+        assert tuple(live_check_sentence(config.LIVE_CHECK[k], what)
+                     for k, what in WHAT) == built == LIVE_SENTENCES
+
+    def test_the_cents_round_half_up_at_one_place(self):
+        """The rule in all five apps: the cents exact in Decimal, then half up
+        to one decimal place. 1,250 input tokens at USD 2 per million are
+        exactly 0.25 US cents: half up gives 0.3, half to even would give 0.2."""
+        from decimal import Decimal
+        import config
+        from streamlit_app.lib.cost import live_check_cents, live_check_sentence
+        half = dict(config.LIVE_CHECK["single"], input_tokens=1250, output_tokens=0)
+        assert live_check_cents(half) == Decimal("0.3")
+        assert live_check_cents(dict(half, input_tokens=1249)) == Decimal("0.2")
+        assert "about 0.3 US cents" in live_check_sentence(half)
+        assert live_check_sentence(half) == _rebuilt(half)
+
+    def test_the_home_page_gives_the_built_sentences(self):
+        import config
+        single, three = (_rebuilt(config.LIVE_CHECK[k], what) for k, what in WHAT)
+        shown = [v for v in _home_markdown() if single in v or three in v]
+        assert shown == [
+            "What it costs. A single what-if makes two calls to Claude Sonnet, one to "
+            "read your request and one to explain the result; a three-case run makes "
+            "one call, to explain the result. " + single + " " + three + " It is a "
+            "small amount, but it is not zero, so it is worth setting a spending "
+            "limit in the console if you plan to run many."]
+
+    def test_no_other_cost_or_time_figure_on_a_page_or_in_the_readme(self):
+        import config
+        _no_other_cost_or_time_figure(
+            [_rebuilt(config.LIVE_CHECK[k], what) for k, what in WHAT], _home_markdown())
+        home = _source(APP_DIR / "Home.py")
+        assert "1.1 US cents" not in home and "0.7 US cents" not in home
+        assert "three US dollars" not in home
+
+
+# =============================================================================
+# 9h.2: figures as the prompts write them
+# =============================================================================
+
+# A what-if whose Revenue sits at an exact half: the prompt writes 1,234.50
+# and 1,300.50 half to even, as 1,234 and 1,300; the check alone would round
+# them half up, to 1,235 and 1,301
+HALF_DELTAS = [{"line": "Revenue", "base": 1234.5, "scenario": 1300.5,
+                "delta": 66.0, "pct": 66.0 / 1234.5}]
+HALF_TEXT = "Revenue is 1,234 in the base and 1,300 in the scenario."
+
+
+class Test9hFiguresAsThePromptWritesThem:
+    def test_the_prompt_writes_half_to_even(self):
+        from src.step6_explainer import build_explain_prompt
+        _, prompt = build_explain_prompt("r", "e", {"Revenue": HALF_DELTAS[0]},
+                                         "sensitivity", [], "")
+        assert "Revenue: base 1,234, scenario 1,300, change +66" in prompt
+
+    def test_a_figure_written_as_the_prompt_writes_it_gives_no_flag(self):
+        from src import figures
+        assert figures.check(HALF_TEXT, figures.single(HALF_DELTAS)) == []
+        # The half-up value is still a figure too
+        assert figures.check("Revenue is 1,235 in the base.",
+                             figures.single(HALF_DELTAS)) == []
+
+    def test_without_the_prompts_value_it_would_be_flagged(self):
+        from decimal import Decimal
+        from src import figures
+        from src.checks import check_text
+        run = figures.single(HALF_DELTAS)
+        kept = [f for f in run.figures if f.value not in (Decimal("1234"), Decimal("1300"))]
+        assert [f.text for f in check_text(HALF_TEXT, kept, currency=run.currency,
+                                           labels=run.labels)] == ["1,234", "1,300"]
+
+    def test_only_an_exact_half_adds_a_figure(self):
+        from decimal import Decimal
+        from src.checks import COUNT, MONEY, PERCENT
+        from src.figures import PROMPT_MONEY_FORMAT, _values
+        assert PROMPT_MONEY_FORMAT == ".0f"
+        assert _values(1234.5, MONEY, 2) == (Decimal("1234.5"), Decimal("1234"))
+        assert _values(-30154.5, MONEY, 2) == (Decimal("-30154.5"), Decimal("-30154"))
+        # -30,153.50 is -30,154 both ways, so nothing is added
+        assert _values(-30153.5, MONEY, 2) == (Decimal("-30153.5"),)
+        assert _values(1235.5, MONEY, 2) == (Decimal("1235.5"),)
+        assert _values(30153.4, MONEY, 2) == (Decimal("30153.4"),)
+        assert _values(12.5, PERCENT, 4) == (Decimal("12.5"),)
+        assert _values(0.5, COUNT, 4) == (Decimal("0.5"),)
+
+    def test_the_stored_examples_flags_do_not_change(self):
+        from src import figures
+        from streamlit_app.lib.example_three_case import THREE_CASE_EXAMPLE as T
+        text, run = _example_flags()
+        assert [(f.kind, f.text, f.figure) for f in figures.check(text, run)] == EXAMPLE_FLAGS
+        text3 = figures.explained_text(T["takeaways"], T["explanation"])
+        assert [(f.kind, f.text, f.figure) for f in
+                figures.check(text3, figures.three_case_example(T))] == THREE_CASE_FLAGS

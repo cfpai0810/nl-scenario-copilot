@@ -1,6 +1,6 @@
 {
   "written_by": "tests/conftest.py, after a full, passing run of the whole suite",
-  "total": 721,
+  "total": 731,
   "by_file": {
     "tests/test_checks.py": 221,
     "tests/test_counts.py": 15,
@@ -8,7 +8,7 @@
     "tests/test_hashing.py": 3,
     "tests/test_pipeline.py": 313,
     "tests/test_signoff.py": 9,
-    "tests/test_step9.py": 146
+    "tests/test_step9.py": 156
   },
   "by_class": {
     "Test9aTheModel": 80,
@@ -19,6 +19,8 @@
     "Test9eDocs": 2,
     "Test9fCampaignSpend": 6,
     "Test9gWords": 1,
+    "Test9hClaimsFromTheMeasuredRun": 5,
+    "Test9hFiguresAsThePromptWritesThem": 5,
     "TestBaseModel": 5,
     "TestCharts": 10,
     "TestClassifyRequest": 6,
