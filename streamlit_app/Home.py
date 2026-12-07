@@ -60,7 +60,9 @@ def _home_page():
         "- **Python calculates.** Every reported figure is computed in Python, "
         "never by the model.\n"
         "- **The model explains.** It writes the wording around figures it was "
-        "given. This version does not check the numbers in that wording.\n"
+        "given. A figure check flags any number or direction word in that "
+        "wording that the figures do not support. It never blocks, and signing "
+        "acknowledges every flag.\n"
         "- **The reviewer signs.** Nothing is final until a named reviewer reads it "
         "and signs.")
 

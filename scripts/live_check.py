@@ -11,10 +11,13 @@ goes through src/model_call.py as the app's do.
 For each model call it writes one JSON line to --out: the model asked for
 and the model served, the stop reason, the effort, the input and output
 tokens, the failure code if any, the figure check's flags on the text the
-app would show, and the input files' SHA-256. It writes no key, no request
-id and no model text beyond what the app itself shows (a flag quotes the
-words it flags, as the app's box does). It writes nothing else, anywhere:
-no report, no CSV and no audit line.
+app would show, the input files' SHA-256, the text (exactly what the app
+would show for that call: the parse's echo of what it understood, or each
+explanation; null for a failure, or for a parse that gives nothing to run)
+and the seconds the call took, to one decimal place (Step 9g). It writes no
+key, no request id and no model text beyond what the app itself shows (a
+flag quotes the words it flags, as the app's box does). It writes nothing
+else, anywhere: no report, no CSV and no audit line.
 
 Before anything is sent it checks that the clone is on branch step9, at
 the head given, with no change to a tracked file; and that --out is outside
@@ -31,6 +34,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -89,7 +93,9 @@ def build_client():
     return anthropic.Anthropic(api_key=key, base_url=API_URL, max_retries=0)
 
 
-def _line(call, result, flags, input_files) -> dict:
+def _line(call, result, flags, input_files, text, seconds) -> dict:
+    """One call's line: text is what the app shows for it (None for a
+    failure), seconds the call's elapsed time."""
     from src import figures
     return {
         "app": APP, "call": call,
@@ -99,19 +105,25 @@ def _line(call, result, flags, input_files) -> dict:
         "code": result.code,
         "flags": None if flags is None else figures.flag_records(flags),
         "input_files": input_files,
+        "text": text,
+        "seconds": round(seconds, 1),
     }
 
 
 class _Calls:
-    """Keeps the CallResult of each call the app's functions make."""
+    """Keeps the CallResult of each call the app's functions make, and the
+    seconds each took."""
 
     def __init__(self):
         import src.model_call as model_call
         self.results = []
+        self.seconds = []
         self._real = model_call.call_model
 
     def __call__(self, client, **kwargs):
+        started = time.monotonic()
         result = self._real(client, **kwargs)
+        self.seconds.append(time.monotonic() - started)
         self.results.append(result)
         return result
 
@@ -138,8 +150,9 @@ def run(client, out: Path) -> list[dict]:
     input_files = explainer.run_input_files()
     lines = []
 
-    def write(call, flags=None):
-        line = _line(call, calls.results[-1], flags, input_files)
+    def write(call, flags=None, text=None):
+        line = _line(call, calls.results[-1], flags, input_files, text,
+                     calls.seconds[-1])
         lines.append(line)
         with open(out, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(line) + "\n")
@@ -147,39 +160,41 @@ def run(client, out: Path) -> list[dict]:
     base = load_base_model()
 
     # The single what-if: the parse, then the explanation
+    scenario = normalised = None
     try:
         scenario, _ = parser.call_claude_parse(REQUEST, base["forecast_periods"],
                                                client=client)
     except ModelCallFailed:
-        write("parse")
-        scenario = None
-    else:
-        write("parse")
+        pass
     if scenario and scenario.get("changes"):
         results = [validate_change(c, forecast_periods=base["forecast_periods"])
                    for c in scenario["changes"]]
         if classify_request(results) in ("CLEAR", "TOO_MANY"):
             normalised = [r[2] for r in results if r[0] == "OK"]
-            model, held, context, po, vo = apply_changes(base, normalised)
-            base_pnl = run_forecast(base)
-            scenario_pnl = run_forecast(model, po, vo)
-            deltas = compute_deltas(base_pnl, scenario_pnl)
-            analysis = classify_analysis(normalised)
-            takeaways = explainer.build_takeaways(deltas, analysis)
-            try:
-                explained = explainer.call_claude_explain(
-                    REQUEST, echo_back(normalised), headline_deltas(deltas), analysis,
-                    held, explainer.build_base_context_text(context), client=client)
-            except ModelCallFailed:
-                write("explain")
-            else:
-                run_figures = figures.single(
-                    deltas, base_context=context, changes=normalised,
-                    monthly=explainer.build_monthly_rows(base_pnl, scenario_pnl,
-                                                         base["forecast_periods"]),
-                    periods=base["forecast_periods"])
-                write("explain", figures.check(
-                    figures.explained_text(takeaways, explained.text), run_figures))
+    # The parse's line: the echo the app shows of what it understood
+    write("parse", text=echo_back(normalised) if normalised else None)
+    if normalised:
+        model, held, context, po, vo = apply_changes(base, normalised)
+        base_pnl = run_forecast(base)
+        scenario_pnl = run_forecast(model, po, vo)
+        deltas = compute_deltas(base_pnl, scenario_pnl)
+        analysis = classify_analysis(normalised)
+        takeaways = explainer.build_takeaways(deltas, analysis)
+        try:
+            explained = explainer.call_claude_explain(
+                REQUEST, echo_back(normalised), headline_deltas(deltas), analysis,
+                held, explainer.build_base_context_text(context), client=client)
+        except ModelCallFailed:
+            write("explain")
+        else:
+            run_figures = figures.single(
+                deltas, base_context=context, changes=normalised,
+                monthly=explainer.build_monthly_rows(base_pnl, scenario_pnl,
+                                                     base["forecast_periods"]),
+                periods=base["forecast_periods"])
+            write("explain", figures.check(
+                figures.explained_text(takeaways, explained.text), run_figures),
+                explained.text)
 
     # One three-case run: Revenue and COGS, the cases derived from history
     spreads = {}
@@ -208,7 +223,8 @@ def run(client, out: Path) -> list[dict]:
             rows, spreads,
             case_monthly=build_case_monthly_ebit(results, base["forecast_periods"]))
         write("three-case", figures.check(
-            figures.explained_text(takeaways, explained.text), run_figures))
+            figures.explained_text(takeaways, explained.text), run_figures),
+            explained.text)
     return lines
 
 

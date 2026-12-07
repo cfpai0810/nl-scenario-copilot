@@ -12,7 +12,9 @@
 9d  the lock files and CI (the network guard and the count are in
     test_guard.py and test_counts.py);
 9e  the README and the How it's built page;
-9f  the fixed campaign spend sentence.
+9f  the fixed campaign spend sentence;
+9g  the live check's text and seconds, and the words that were no longer
+    true.
 
 No test reaches the network or needs a key: a fake client plays the model.
 """
@@ -767,16 +769,26 @@ def _never_built():
 
 
 LIVE_LINE_KEYS = {"app", "call", "model_asked", "model_served", "stop_reason", "effort",
-                  "input_tokens", "output_tokens", "code", "flags", "input_files"}
+                  "input_tokens", "output_tokens", "code", "flags", "input_files",
+                  "text", "seconds"}
+# The key prefix, by its parts, so no file in the branch holds it whole
+KEY_PREFIX = "-".join(("sk", "ant"))
+# What the app shows of the parse in PARSE: its echo of what it understood
+ECHO = "You want to reduce Marketing Spend by 20 percent."
 
 
-def _live_check_run(client, tmp_path, monkeypatch):
-    """main() at the expected head with the fake client given: (lines, raw file)."""
+def _live_check_run(client, tmp_path, monkeypatch, ticks=None):
+    """main() at the expected head with the fake client given: (lines, raw file).
+    ticks, when given, are the clock's readings, in turn."""
     import dotenv
+    from types import SimpleNamespace
     monkeypatch.setattr(dotenv, "load_dotenv", dotenv.load_dotenv)
     check = _live_check()
     monkeypatch.setattr(check, "_git", _git_says())
     monkeypatch.setattr(check, "build_client", lambda: client)
+    if ticks is not None:
+        clock = iter(ticks)
+        monkeypatch.setattr(check, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     out = tmp_path / "results.jsonl"
     assert check.main(["--expect-head", "1" * 40, "--out", str(out)]) == 0
     raw = out.read_text(encoding="utf-8")
@@ -840,7 +852,7 @@ class TestLiveCheckGates:
 
 
 class TestLiveCheckLines:
-    def test_one_line_per_call_with_no_key_and_no_text(self, tmp_path, monkeypatch, read):
+    def test_one_line_per_call_with_its_text_and_no_key(self, tmp_path, monkeypatch, read):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "stand-in")
         client = Scripted([_ok(PARSE), _ok(TEXT), _ok(TEXT3)])
         lines, raw = _live_check_run(client, tmp_path, monkeypatch)
@@ -856,8 +868,12 @@ class TestLiveCheckLines:
         assert lines[0]["flags"] is None                  # the parse is not checked
         assert lines[1]["flags"] == [] and lines[2]["flags"] == []
         assert len(read) == 2
-        assert TEXT not in raw and TEXT3 not in raw and "618,991" not in raw
-        assert "stand-in" not in raw and "sk-" not in raw and "request_id" not in raw
+        # What the app shows for each call: the parse's echo, then each
+        # explanation
+        assert [line["text"] for line in lines] == [ECHO, TEXT, TEXT3]
+        assert all(isinstance(line["seconds"], float) and line["seconds"] >= 0
+                   for line in lines)
+        assert "stand-in" not in raw and KEY_PREFIX not in raw and "request_id" not in raw
 
     def test_a_seeded_error_shows_in_the_line(self, tmp_path, monkeypatch):
         seeded = TEXT.replace("618,991", "619,891")
@@ -875,3 +891,94 @@ class TestLiveCheckLines:
         assert [(line["call"], line["code"]) for line in lines] == [
             ("parse", None), ("explain", code), ("three-case", code)]
         assert lines[1]["flags"] is None and lines[2]["flags"] is None
+        # A failure shows no text: its line's text is null
+        assert [line["text"] for line in lines] == [ECHO, None, None]
+        assert raw.count('"text": null') == 2
+
+
+class TestLiveCheck9g:
+    """9g.2: each line gains the text the app shows for its call (null for a
+    failure) and the call's seconds; no line holds a request id or the key
+    prefix."""
+
+    def test_a_fake_replys_text_is_in_its_line(self, tmp_path, monkeypatch):
+        shown = "A stand-in explanation of a few words."
+        lines, raw = _live_check_run(Scripted([_ok(PARSE), _ok(shown), _ok(TEXT3)]),
+                                     tmp_path, monkeypatch)
+        assert lines[1]["text"] == shown
+
+    def test_the_text_is_what_the_pages_and_the_command_line_show(
+            self, tmp_path, monkeypatch, cli, capsys):
+        outcomes = [_ok(PARSE), _ok(TEXT), _ok(TEXT3)]
+        lines, _ = _live_check_run(Scripted(outcomes), tmp_path, monkeypatch)
+        texts = [line["text"] for line in lines]
+        at, _ = _live("explain", [_ok(PARSE), _ok(TEXT)], monkeypatch)
+        single = _result(at, "explain")
+        at, _ = _live("three-case", [_ok(TEXT3)], monkeypatch)
+        assert texts == [single["echo"], single["explanation"],
+                         _result(at, "three-case")["explanation"]]
+        stdout, _, _ = cli("single", [_ok(PARSE), _ok(TEXT)], capsys)
+        assert ECHO in stdout and TEXT in stdout
+
+    @pytest.mark.parametrize("name, outcome, code, shown",
+                             fakes.every_outcome(PARSE, PARSE_FIRST, PARSE_SECOND)[2:],
+                             ids=[name for name, *_ in fakes.every_outcome(
+                                 PARSE, PARSE_FIRST, PARSE_SECOND)[2:]])
+    def test_a_failed_parse_has_null_text(self, name, outcome, code, shown, tmp_path,
+                                          monkeypatch):
+        lines, raw = _live_check_run(Scripted([outcome, _ok(TEXT3)]), tmp_path,
+                                     monkeypatch)
+        assert [(line["call"], line["code"], line["text"]) for line in lines] == [
+            ("parse", code, None), ("three-case", None, TEXT3)]
+
+    def test_a_parse_with_nothing_to_run_has_null_text(self, tmp_path, monkeypatch):
+        nothing = '```json\n{"changes": [], "ambiguity_note": "", "confidence": "low"}\n```'
+        lines, raw = _live_check_run(Scripted([_ok(nothing), _ok(TEXT3)]), tmp_path,
+                                     monkeypatch)
+        assert [(line["call"], line["code"], line["text"]) for line in lines] == [
+            ("parse", None, None), ("three-case", None, TEXT3)]
+
+    def test_seconds_to_one_decimal_place(self, tmp_path, monkeypatch):
+        lines, raw = _live_check_run(Scripted([_ok(PARSE), _ok(TEXT), _ok(TEXT3)]),
+                                     tmp_path, monkeypatch,
+                                     ticks=[100.0, 112.34, 200.0, 201.0, 300.0, 305.5])
+        assert [line["seconds"] for line in lines] == [12.3, 1.0, 5.5]
+        assert '"seconds": 12.3' in raw
+
+    def test_no_line_holds_a_request_id(self, tmp_path, monkeypatch):
+        replies = [_ok(PARSE), _ok(TEXT), _ok(TEXT3)]
+        for number, reply in enumerate(replies):
+            reply._request_id = "req_stand_in_{:04d}".format(number)
+        lines, raw = _live_check_run(Scripted(replies), tmp_path, monkeypatch)
+        assert "req_stand_in" not in raw and "request_id" not in raw
+        assert not any("request" in key for line in lines for key in line)
+
+    def test_the_key_prefix_is_never_in_the_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "stand-in")
+        lines, raw = _live_check_run(Scripted([_ok(PARSE), _ok(TEXT), _ok(TEXT3)]),
+                                     tmp_path, monkeypatch)
+        assert raw.count(KEY_PREFIX) == 0 and "stand-in" not in raw
+
+
+# =============================================================================
+# 9g.3: the words that were no longer true
+# =============================================================================
+
+def _prose(path):
+    """A page's or README's words with adjacent string literals joined and
+    whitespace collapsed, so a phrase split across source lines is found."""
+    text = path.read_text(encoding="utf-8")
+    text = re.sub(r"[\"']\s*\n\s*[\"']", "", text)
+    return " ".join(text.split()).lower()
+
+
+class Test9gWords:
+    def test_no_page_or_readme_says_it_does_not_check_the_numbers(self):
+        places = [ROOT / "README.md"] + sorted(APP_DIR.rglob("*.py"))
+        found = [path.relative_to(ROOT).as_posix() for path in places
+                 if "does not check the numbers" in _prose(path)]
+        assert found == []
+        home = _prose(APP_DIR / "Home.py")
+        assert ("a figure check flags any number or direction word in that wording "
+                "that the figures do not support. it never blocks, and signing "
+                "acknowledges every flag.") in home
