@@ -775,8 +775,9 @@ LIVE_LINE_KEYS = {"app", "call", "model_asked", "model_served", "stop_reason", "
                   "text", "seconds"}
 # The key prefix, by its parts, so no file in the branch holds it whole
 KEY_PREFIX = "-".join(("sk", "ant"))
-# What the app shows of the parse in PARSE: its echo of what it understood
-ECHO = "You want to reduce Marketing Spend by 20 percent."
+# What the app shows of the parse in PARSE: its echo of what it understood,
+# naming the schedule the change applies to (Step 10a)
+ECHO = "You want to reduce the new-customer target behind Marketing Spend by 20 percent."
 
 
 def _live_check_run(client, tmp_path, monkeypatch, ticks=None):
@@ -1134,8 +1135,7 @@ HALF_TEXT = "Revenue is 1,234 in the base and 1,300 in the scenario."
 class Test9hFiguresAsThePromptWritesThem:
     def test_the_prompt_writes_half_to_even(self):
         from src.step6_explainer import build_explain_prompt
-        _, prompt = build_explain_prompt("r", "e", {"Revenue": HALF_DELTAS[0]},
-                                         "sensitivity", [], "")
+        _, prompt = build_explain_prompt("r", "e", HALF_DELTAS, "sensitivity", [], "")
         assert "Revenue: base 1,234, scenario 1,300, change +66" in prompt
 
     def test_a_figure_written_as_the_prompt_writes_it_gives_no_flag(self):

@@ -162,7 +162,8 @@ def run_scenario(request, base, ask=input, confirm=input):
     assumption_rows   = build_assumptions_rows(base_context)
     takeaways         = build_takeaways(deltas, analysis_type)
     explained = call_claude_explain(
-        request, echo, headline, analysis_type, held_constant, base_context_text)
+        request, echo, deltas, analysis_type, held_constant, base_context_text,
+        changes=normalised)
     explanation = explained.text
     etok_in, etok_out = explained.input_tokens, explained.output_tokens
     print("\n" + "=" * 64)

@@ -378,12 +378,12 @@ class TestEchoBack:
     def test_scale_reads_as_reduce(self):
         text = echo_back([{"target": "Marketing Spend", "operation": "scale_schedule",
                            "value": 0.8, "driver_type": "cac_driven", "periods": "all"}])
-        assert "reduce Marketing Spend by 20 percent" in text
+        assert "reduce the new-customer target behind Marketing Spend by 20 percent" in text
 
     def test_scale_up_reads_as_increase(self):
         text = echo_back([{"target": "Personnel Cost", "operation": "scale_schedule",
                            "value": 1.5, "driver_type": "headcount_driven", "periods": "all"}])
-        assert "increase Personnel Cost by 50 percent" in text
+        assert "increase the hiring plan behind Personnel Cost by 50 percent" in text
 
     def test_set_reads_as_set_to(self):
         text = echo_back([{"target": "Revenue", "operation": "set_driver",
@@ -413,12 +413,12 @@ class TestEchoBack:
     def test_set_schedule_reads_as_set_per_period(self):
         text = echo_back([{"target": "Personnel Cost", "operation": "set_schedule",
                            "value": 5, "driver_type": "headcount_driven", "periods": "all"}])
-        assert "set Personnel Cost to 5 per period" in text
+        assert "set the hiring plan behind Personnel Cost to 5 per period" in text
 
     def test_add_schedule_reads_as_add_per_period(self):
         text = echo_back([{"target": "Personnel Cost", "operation": "add_schedule",
                            "value": 3, "driver_type": "headcount_driven", "periods": "all"}])
-        assert "add 3 per period for Personnel Cost" in text
+        assert "add 3 per period for the hiring plan behind Personnel Cost" in text
 
     def test_echo_seasonal_yoy_says_annual(self):
         text = echo_back([{"target": "Revenue", "operation": "set_driver",

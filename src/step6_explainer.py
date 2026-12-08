@@ -7,6 +7,7 @@
 # owns the output files and the audit trail.
 #
 #   build_explain_prompt(), call_claude_explain()
+#   impact_lines(), three_case_lines()   (the figures the prompts give, Step 10a)
 #   write_pdf(), export_deltas_csv()   (added in Step 5)
 #   write_audit()
 # =============================================================================
@@ -35,6 +36,15 @@ from config import (
 from src import figures, lineage
 from src.hashing import file_sha256
 from src.model_call import call_model, text_of
+from src.step4_validator import SCHEDULE_PHRASE, applied_lines
+
+# Step 10a: the model uses only the figures the prompt gives. Each system
+# prompt holds this text once; the three-case prompt also holds the second.
+NO_NEW_ARITHMETIC = (
+    "Use only the figures given. Do not work out any new figure: no totals, "
+    "shares, averages, differences, growth rates or what-ifs of your own. If a "
+    "figure you want is not given, make the point without a number.")
+DIFFERENCES_RULE = "Use only the differences given."
 
 
 def input_paths():
@@ -381,17 +391,32 @@ def build_quarterly_rows(actuals_pnl, base_pnl, scenario_pnl,
 client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY) if ANTHROPIC_API_KEY else None
 
 
-def build_explain_prompt(request, echo, headline, analysis_type, held_constant, base_context_text):
-    """Build the prompt for the explanation. headline is the Revenue and EBIT
-    delta dict. The numbers are already computed; Claude only explains."""
-    hc = " ".join(held_constant) if held_constant else "None stated."
-    delta_lines = []
-    for label, d in headline.items():
-        if d is None:
+def impact_lines(deltas):
+    """Step 10a: the impact block. Every line whose change is not zero, plus
+    Revenue and EBIT, in P&L order, each with its change as a percentage of
+    its base (left out where the base is zero). deltas is compute_deltas'
+    list."""
+    lines = []
+    for d in deltas:
+        if d["delta"] == 0 and d["line"] not in ("Revenue", EBIT_LABEL):
             continue
-        delta_lines.append("  {}: base {:,.0f}, scenario {:,.0f}, change {:+,.0f}".format(
-            label, d["base"], d["scenario"], d["delta"]))
-    delta_block = "\n".join(delta_lines)
+        text = "  {}: base {:,.0f}, scenario {:,.0f}, change {:+,.0f}".format(
+            d["line"], d["base"], d["scenario"], d["delta"])
+        if d.get("pct") is not None:
+            text += " ({:+.1%})".format(d["pct"])
+        lines.append(text)
+    return lines
+
+
+def build_explain_prompt(request, echo, deltas, analysis_type, held_constant,
+                         base_context_text, changes=()):
+    """Build the prompt for the explanation. deltas is every P&L line's
+    change (compute_deltas), changes the normalised changes, for what the
+    engine applied to a schedule (Step 10a). The numbers are already
+    computed; Claude only explains."""
+    hc = " ".join(held_constant) if held_constant else "None stated."
+    delta_block = "\n".join(impact_lines(deltas))
+    applied = "".join(line + "\n\n" for line in applied_lines(changes))
 
     system_prompt = (
         "You are an FP&A analyst explaining a what-if result to a finance "
@@ -407,16 +432,18 @@ def build_explain_prompt(request, echo, headline, analysis_type, held_constant, 
         "- If any assumption was held constant, state it clearly as a "
         "limitation. This matters: a reader must know what the model did not "
         "capture.\n"
+        "- {rule}\n"
         "- Keep it to a short, professional paragraph. Standard ASCII only, "
         "no arrows or dashes.\n"
         "</rules>"
-    ).format(ccy=CURRENCY_CODE)
+    ).format(ccy=CURRENCY_CODE, rule=NO_NEW_ARITHMETIC)
 
     user_prompt = (
         "Original request: \"{request}\"\n"
         "Parsed as: {echo}\n"
         "Analysis type: {atype}\n\n"
         "Base assumption versus this scenario:\n{base_ctx}\n\n"
+        "{applied}"
         "Computed impact over the forecast horizon:\n"
         "{deltas}\n\n"
         "Assumptions held constant: {hc}\n\n"
@@ -424,14 +451,14 @@ def build_explain_prompt(request, echo, headline, analysis_type, held_constant, 
         "this scenario changed it to, so the reader understands why the "
         "numbers move in the direction they do."
     ).format(request=request, echo=echo, atype=analysis_type,
-             base_ctx=base_context_text or "Not applicable.",
+             base_ctx=base_context_text or "Not applicable.", applied=applied,
              deltas=delta_block, hc=hc)
 
     return system_prompt, user_prompt
 
 
-def call_claude_explain(request, echo, headline, analysis_type,
-                        held_constant, base_context_text, client=None):
+def call_claude_explain(request, echo, deltas, analysis_type,
+                        held_constant, base_context_text, client=None, changes=()):
     """Call the model to explain the result, through src/model_call.py.
     Returns the call's CallResult, whose text is the explanation; a reply
     with no text to show raises ModelCallFailed with its code."""
@@ -439,7 +466,8 @@ def call_claude_explain(request, echo, headline, analysis_type,
     if client is None:
         raise RuntimeError("No Anthropic client available.")
     system_prompt, user_prompt = build_explain_prompt(
-        request, echo, headline, analysis_type, held_constant, base_context_text)
+        request, echo, deltas, analysis_type, held_constant, base_context_text,
+        changes=changes)
     print("\n[..] Explaining result with Claude...")
     result = call_model(client, system=system_prompt, user=user_prompt)
     text_of(result)
@@ -1014,6 +1042,76 @@ def build_three_case_takeaways(delta_rows, driver_names):
     return t
 
 
+def _plain(value):
+    """A number to as many places as it needs, up to two: 50, 12.5, 33.33."""
+    return "{:g}".format(round(float(value), 2))
+
+
+def _spread_name(line_item):
+    """A flexed driver as the spread line names it."""
+    kind = LINE_ITEMS[line_item]
+    if kind in ("seasonal_yoy", "growth_pct"):
+        return line_item + " growth"
+    if kind in SCHEDULE_DRIVER_TYPES:
+        return SCHEDULE_PHRASE[line_item]
+    return line_item
+
+
+def _spread_gap(line_item, gap):
+    """How far a case sits from the realistic case, in the driver's units:
+    points for a rate, money for a fixed cost, percent for a schedule's
+    scale factor."""
+    kind = LINE_ITEMS[line_item]
+    if kind in SCHEDULE_DRIVER_TYPES:
+        return "{} percent".format(_plain(abs(gap) * 100))
+    if kind == "fixed":
+        return "{} {:,.0f}".format(CURRENCY_CODE, abs(gap))
+    return "{:.2f} points".format(abs(gap) * 100)
+
+
+def _spread_text(line_item, sp):
+    """One driver's spread: "Revenue growth 0.15 points either side", or each
+    side's own distance when the two differ as written."""
+    down = _spread_gap(line_item, sp["realistic"] - sp["pessimistic"])
+    up = _spread_gap(line_item, sp["optimistic"] - sp["realistic"])
+    name = _spread_name(line_item)
+    if down == up:
+        return "{} {} either side".format(name, down)
+    return "{} {} to the pessimistic case and {} to the optimistic case".format(
+        name, down, up)
+
+
+def three_case_lines(delta_rows, spreads):
+    """Step 10a: the differences the three-case prompt gives. EBIT's and
+    Revenue's difference from the base in each case, their range, and which
+    side is the larger and by how much; then each driver's spread. Each is
+    worked from the run's exact values and rounded once. For the sample:
+    "EBIT difference from base: pessimistic -30,153, optimistic +30,217;
+    range 60,371; the upside is larger by 64." """
+    by = {r["line"]: r for r in delta_rows}
+    lines = []
+    for label, line in (("EBIT", EBIT_LABEL), ("Revenue", "Revenue")):
+        r = by.get(line)
+        if r is None:
+            continue
+        down, up = r["Pessimistic_delta"], r["Optimistic_delta"]
+        cases = ["pessimistic {:+,.0f}".format(down)]
+        if r["Realistic_delta"] != 0:
+            cases.append("realistic {:+,.0f}".format(r["Realistic_delta"]))
+        cases.append("optimistic {:+,.0f}".format(up))
+        text = "{} difference from base: {}; range {:,.0f}".format(
+            label, ", ".join(cases), abs(r["Optimistic"] - r["Pessimistic"]))
+        larger = abs(up) - abs(down)
+        if "{:,.0f}".format(abs(larger)) != "0":
+            text += "; the {} is larger by {:,.0f}".format(
+                "upside" if larger > 0 else "downside", abs(larger))
+        lines.append(text + ".")
+    if spreads:
+        lines.append("Spread of each driver: {}.".format(
+            "; ".join(_spread_text(li, sp) for li, sp in spreads.items())))
+    return lines
+
+
 def call_claude_explain_three_case(delta_rows, spreads, basis_text, client=None):
     """The model narrates across the three cases; the numbers are already
     computed. Through src/model_call.py: returns the CallResult, whose text
@@ -1046,18 +1144,22 @@ def call_claude_explain_three_case(delta_rows, spreads, basis_text, client=None)
         "figures match the base.\n"
         "- State what the model holds constant: drivers not selected do not "
         "move, and this model does not link marketing or customers to revenue.\n"
+        "- {rule} {differences}\n"
         "- Two short paragraphs. Standard ASCII only, no arrows or dashes.\n"
         "</rules>"
-    ).format(ccy=CURRENCY_CODE)
+    ).format(ccy=CURRENCY_CODE, rule=NO_NEW_ARITHMETIC,
+             differences=DIFFERENCES_RULE)
     user_prompt = (
         "Drivers flexed:\n{drivers}\n\n"
         "How the cases were set: {basis}\n\n"
         "EBIT: base {b:,.0f}, pessimistic {p:,.0f}, realistic {r:,.0f}, "
-        "optimistic {o:,.0f}\n\n"
+        "optimistic {o:,.0f}\n"
+        "{differences}\n\n"
         "Explain the analysis."
     ).format(
         drivers="\n".join(driver_lines), basis=basis_text,
         b=e["base"], p=e["Pessimistic"], r=e["Realistic"], o=e["Optimistic"],
+        differences="\n".join(three_case_lines(delta_rows, spreads)),
     )
 
     print("\n[..] Explaining the three cases with Claude...")

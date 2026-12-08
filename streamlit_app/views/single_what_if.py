@@ -453,8 +453,9 @@ with tab_live:
                                 base_context)
                             takeaways = build_takeaways(deltas, analysis)
                             explained = call_claude_explain(
-                                p["request"], echo, headline, analysis,
-                                held_constant, base_ctx_text, client=client)
+                                p["request"], echo, deltas, analysis,
+                                held_constant, base_ctx_text, client=client,
+                                changes=run_normalised)
                             explanation = explained.text
                             served_by = explained.costed_model
 

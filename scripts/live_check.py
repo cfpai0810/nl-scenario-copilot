@@ -136,7 +136,7 @@ def run(client, out: Path) -> list[dict]:
     from src import figures
     from src.step4_validator import classify_request, echo_back, validate_change
     from src.step5_scenario_engine import (
-        apply_changes, classify_analysis, compute_deltas, headline_deltas, run_forecast,
+        apply_changes, classify_analysis, compute_deltas, run_forecast,
     )
     from src.step7_scenario_spread import derive_spread, history_rates_for, preset_spread
     from src.step8_three_case import (
@@ -182,8 +182,9 @@ def run(client, out: Path) -> list[dict]:
         takeaways = explainer.build_takeaways(deltas, analysis)
         try:
             explained = explainer.call_claude_explain(
-                REQUEST, echo_back(normalised), headline_deltas(deltas), analysis,
-                held, explainer.build_base_context_text(context), client=client)
+                REQUEST, echo_back(normalised), deltas, analysis,
+                held, explainer.build_base_context_text(context), client=client,
+                changes=normalised)
         except ModelCallFailed:
             write("explain")
         else:

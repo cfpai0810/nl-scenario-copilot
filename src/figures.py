@@ -17,7 +17,11 @@
 # - a three-case run: every line's base and three cases, each case's change
 #   against the base, the EBIT range, downside, upside, spread and skew the
 #   takeaways state, each driver's three case values and how far apart they
-#   sit, and the EBIT by month for each case.
+#   sit, and the EBIT by month for each case;
+# - the figures Step 10a adds to the prompts: a three-case run's range for
+#   Revenue as for EBIT, and how much larger the upside or the downside is
+#   (each worked from the run's exact values), and a schedule driver's
+#   spread as a percentage of its schedule.
 #
 # The parse is not checked, and the request is not a figure: a schedule
 # change belongs to the schedule ("new customers", "hires"), so a text that
@@ -66,10 +70,16 @@ LINE_NAMES = {
     EBIT_LABEL: (EBIT_LABEL, "EBIT", "operating profit"),
 }
 # The schedules behind the two schedule drivers: a change to one is a change
-# to the schedule, not to the line's spend
+# to the schedule, not to the line's spend. The prompts and the echo name
+# them "the hiring plan behind Personnel Cost" and "the new-customer target
+# behind Marketing Spend" (Step 10a); the check reads the longest name
+# first, so the line's name inside the phrase is read as the schedule's.
 SCHEDULE_NAMES = {
-    "Personnel Cost": ("new hires", "hires", "hiring"),
-    "Marketing Spend": ("new customers", "target customers", "customers"),
+    "Personnel Cost": ("hiring plan behind Personnel Cost", "hiring plan", "new hires",
+                       "hires", "hiring"),
+    "Marketing Spend": ("new-customer target behind Marketing Spend",
+                        "new-customer target", "new customers", "target customers",
+                        "customers"),
 }
 # A rise is bad news on a cost line, good news on every other line
 COST_LINES = frozenset(("COGS", "Personnel Cost", "Marketing Spend",
@@ -295,6 +305,10 @@ def _case_values(b, line, values):
         for v in (pess, real, opt):
             b.add(line, v, COUNT, 4, names=names)
             b.add(line, (v - 1) * 100, PERCENT, 4, names=names)
+        # How far apart the cases sit, as a percentage of the schedule
+        # (Step 10a: the three-case prompt's spread line)
+        for gap in (opt - real, real - pess, opt - pess):
+            b.add(line, gap * 100, PERCENT, 4, names=names)
         return
     for v in (pess, real, opt):
         _driver_value(b, line, v)
@@ -304,6 +318,17 @@ def _case_values(b, line, values):
         else:
             b.add(line, gap * 100, POINTS, 4)
             b.add(line, gap * 100, PERCENT, 4)
+
+
+def _differences(b, row):
+    """Step 10a: the three-case prompt's differences for a line: the range
+    from the pessimistic case to the optimistic one, and how much larger one
+    side's difference from the base is than the other's."""
+    line = row["line"]
+    down = float(row["Pessimistic"]) - float(row["base"])
+    up = float(row["Optimistic"]) - float(row["base"])
+    b.add(line, float(row["Optimistic"]) - float(row["Pessimistic"]), MONEY)
+    b.add(line, abs(abs(up) - abs(down)), MONEY)
 
 
 def _case_monthly(b, case_monthly):
@@ -326,6 +351,8 @@ def three_case(delta_rows, spreads, *, case_monthly=None) -> RunFigures:
             b.change(line, r[case + "_delta"], r["base"])
         if line == EBIT_LABEL:
             _ebit_range(b, r)
+        if line in (EBIT_LABEL, "Revenue"):
+            _differences(b, r)
     for line, sp in spreads.items():
         if line not in LINE_NAMES:
             continue

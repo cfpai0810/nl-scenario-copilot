@@ -8,6 +8,7 @@
 #   validate_change():    one change -> (status, reason, normalised)
 #   classify_request():   aggregate per-change results into one verdict
 #   echo_back():          restate the parsed scenario in plain English
+#   applied_lines():      what the engine applied to a schedule (Step 10a)
 # =============================================================================
 
 from config import (
@@ -30,6 +31,26 @@ _DRIVER_NOUN = {
 _GROWTH_BASIS = {
     "seasonal_yoy": "annual growth rate",
     "growth_pct":   "monthly growth rate",
+}
+
+# Step 10a: a schedule operation changes the schedule behind a line, not the
+# line itself, so the echo and the prompt name the schedule. Marketing Spend
+# is new customers times CAC plus a fixed campaign spend, and Personnel Cost
+# is the average headcount times the cost per head, so neither line moves by
+# the change asked of its schedule.
+SCHEDULE_PHRASE = {
+    "Marketing Spend": "the new-customer target behind Marketing Spend",
+    "Personnel Cost":  "the hiring plan behind Personnel Cost",
+}
+# What a schedule counts, one and several
+_SCHEDULE_UNIT = {
+    "Marketing Spend": ("new customer", "new customers"),
+    "Personnel Cost":  ("new hire", "new hires"),
+}
+# What a change to the schedule leaves as it is
+SCHEDULE_UNCHANGED = {
+    "Marketing Spend": "The fixed campaign spend is unchanged.",
+    "Personnel Cost":  "The cost per head and the attrition rate are unchanged.",
 }
 
 
@@ -284,7 +305,10 @@ def classify_request(results):
 
 
 def _echo_one(t, op, v, driver_type):
-    """Format one operation+value pair for echo_back."""
+    """Format one operation+value pair for echo_back. A schedule operation
+    names the schedule, not the line (Step 10a)."""
+    if op.endswith("_schedule"):
+        t = SCHEDULE_PHRASE.get(t, t)
     if op in ("scale_driver", "scale_schedule"):
         pct = (1 - v) * 100 if v < 1 else (v - 1) * 100
         direction = "reduce" if v < 1 else "increase"
@@ -346,6 +370,50 @@ def echo_back(normalised_changes):
 
         parts.append(part)
     return "You want to " + "; and ".join(parts) + "."
+
+
+def _count(n, target):
+    """A whole number of the schedule's own unit: "1 new hire", "2 new hires"."""
+    one, many = _SCHEDULE_UNIT[target]
+    shown = "{:.0f}".format(n)
+    return "{} {}".format(shown, one if shown == "1" else many)
+
+
+def _applied_one(change):
+    """What the engine applied for one schedule operation, or None for any
+    other change (a value driver's change is in the base context already)."""
+    t, op, v = change.get("target"), change.get("operation"), change.get("value")
+    if t not in SCHEDULE_PHRASE or not str(op).endswith("_schedule") or v is None:
+        return None
+    if op == "scale_schedule":
+        pct = (1 - v) * 100 if v < 1 else (v - 1) * 100
+        what = "{:.0f} percent {} in each forecast month".format(
+            abs(pct), "lower" if v < 1 else "higher")
+    elif op == "set_schedule":
+        what = "set to {} in each forecast month".format(_count(v, t))
+    elif op == "add_schedule":
+        count, unit = _count(abs(v), t).split(" ", 1)
+        what = "{} {} {} in each forecast month".format(
+            count, "more" if v > 0 else "fewer", unit)
+    else:
+        n = abs(int(v))
+        end = "first" if v > 0 else "last"
+        none = "no " + _SCHEDULE_UNIT[t][1]
+        rest = ("the {} forecast month has {}".format(end, none) if n == 1 else
+                "the {} {} forecast months have {}".format(end, n, none))
+        what = "moved {} {} {}, so {}".format(
+            n, "month" if n == 1 else "months", "later" if v > 0 else "earlier", rest)
+    return "What was applied: {}, {}. {}".format(
+        SCHEDULE_PHRASE[t], what, SCHEDULE_UNCHANGED[t])
+
+
+def applied_lines(normalised_changes):
+    """Step 10a: one line per schedule operation, saying what the engine
+    applied, from the normalised change. For the sample: "What was applied:
+    the new-customer target behind Marketing Spend, 20 percent lower in each
+    forecast month. The fixed campaign spend is unchanged." """
+    lines = [_applied_one(c) for c in normalised_changes or ()]
+    return [line for line in lines if line]
 
 
 def driver_guide():
