@@ -4,7 +4,8 @@
      what-if's impact block (every moved line, with its percentage), what
      the engine applied to a schedule, and an echo that names the schedule;
      the three-case prompt's differences from the base; every new figure in
-     the figure list.
+     the figure list;
+10c  Step 9's carried items: the exact-half sentence, the README's rates.
 
 No test reaches the network or needs a key: a fake client plays the model.
 """
@@ -406,6 +407,32 @@ class Test10aTheFigureList:
         for name, digest in EXAMPLE_SHA256.items():
             data = (ROOT / "streamlit_app" / "lib" / name).read_bytes()
             assert hashlib.sha256(data).hexdigest() == digest, name
+
+
+# =============================================================================
+# 10c: carried items
+# =============================================================================
+
+class Test10cCarriedItems:
+    def test_line12_the_exact_half_sentence(self):
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        assert readme.count(HALF) == 1
+        from streamlit.testing.v1 import AppTest
+        at = AppTest.from_file(str(ROOT / "streamlit_app" / "views" / "how_its_built.py"),
+                               default_timeout=180).run()
+        assert not at.exception
+        assert [m.value for m in at.markdown].count("- " + HALF) == 1
+
+    def test_line15_the_readmes_rates_are_configs(self):
+        import config
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        rates = config.MODEL_RATES_USD_PER_MTOK
+        rin, rout = rates[config.MODEL]
+        assert ("`{}` at USD {:g} per million input tokens and USD {:g} per million "
+                "output tokens".format(config.MODEL, rin, rout)) in readme
+        ein, eout = rates[config.EXAMPLE_MODEL]
+        assert ("were written by `{}` and are costed at that model's rates, USD {:g} "
+                "and USD {:g}".format(config.EXAMPLE_MODEL, ein, eout)) in readme
 
 
 # =============================================================================

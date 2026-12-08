@@ -99,6 +99,9 @@ Its limits, each in one sentence:
   worked example, the COGS figures after "COGS as a percent of revenue" are
   flagged because they bind to revenue.
 - Offset words need a favourable and an adverse movement.
+- A figure that falls exactly on a half is also accepted as the prompt rounds
+  it, so at that half a written value with more places than the prompt shows
+  can pass.
 
 The three-case worked example's 30,154 is flagged too: the model took the
 difference of two rounded totals, where Python computed 30,153.
