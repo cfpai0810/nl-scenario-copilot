@@ -1,12 +1,15 @@
-"""The owner's live check (Step 9, section 7): the app's model path, once,
-on the sample, with the owner's own key.
+"""The owner's live check (Step 9, section 7; Step 10d): the app's model
+path, once, on the sample, with the owner's own key.
 
-    python scripts/live_check.py --expect-head <step9 head> --out <results.jsonl>
+    python scripts/live_check.py --expect-head <step10 head> --out <results.jsonl>
 
 It runs the single what-if "Cut marketing spend by 20 percent" (the parse,
 then the explanation) and one three-case run (Revenue and COGS, the cases
 derived from history), through the app's own functions, so every request
-goes through src/model_call.py as the app's do.
+goes through src/model_call.py as the app's do. The prompts are Step 10a's:
+the explanation gives what was applied to the customer schedule and each
+moved line's own change, and the three-case prompt gives each case's
+difference from the base.
 
 For each model call it writes one JSON line to --out: the model asked for
 and the model served, the stop reason, the effort, the input and output
@@ -19,7 +22,7 @@ key, no request id and no model text beyond what the app itself shows (a
 flag quotes the words it flags, as the app's box does). It writes nothing
 else, anywhere: no report, no CSV and no audit line.
 
-Before anything is sent it checks that the clone is on branch step9, at
+Before anything is sent it checks that the clone is on branch step10, at
 the head given, with no change to a tracked file; and that --out is outside
 the clone. The key is read from ANTHROPIC_API_KEY only, and no .env file is
 read. The client is built
@@ -42,7 +45,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 API_URL = "https://api.anthropic.com"
-BRANCH = "step9"
+BRANCH = "step10"
 APP = "P4"
 REQUEST = "Cut marketing spend by 20 percent"
 THREE_CASE_DRIVERS = ("Revenue", "COGS")

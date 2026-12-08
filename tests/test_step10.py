@@ -5,7 +5,8 @@
      the engine applied to a schedule, and an echo that names the schedule;
      the three-case prompt's differences from the base; every new figure in
      the figure list;
-10c  Step 9's carried items: the exact-half sentence, the README's rates.
+10c  Step 9's carried items: the exact-half sentence, the README's rates;
+10d  the live check on the new prompts, on the step10 branch.
 
 No test reaches the network or needs a key: a fake client plays the model.
 """
@@ -433,6 +434,32 @@ class Test10cCarriedItems:
         ein, eout = rates[config.EXAMPLE_MODEL]
         assert ("were written by `{}` and are costed at that model's rates, USD {:g} "
                 "and USD {:g}".format(config.EXAMPLE_MODEL, ein, eout)) in readme
+
+
+# =============================================================================
+# 10d: the live check, prepared
+# =============================================================================
+
+class Test10dTheLiveCheck:
+    def test_line16_the_new_prompts(self, base, tmp_path, monkeypatch):
+        client = Scripted([_ok(PARSE), _ok(TEXT), _ok(TEXT3)])
+        lines, _ = _live_check_run(client, tmp_path, monkeypatch)
+        assert [line["call"] for line in lines] == ["parse", "explain", "three-case"]
+        assert lines[0]["text"] == ECHO
+        system, user = _single_prompt(base)
+        assert client.requests[1]["system"] == system
+        assert client.requests[1]["messages"][0]["content"] == user
+        rows, spreads, _ = _three_case(base)
+        user3 = client.requests[2]["messages"][0]["content"]
+        assert user3.count("\n".join(THREE_LINES)) == 1
+        assert client.requests[2]["system"].count(RULE) == 1
+        assert lines[1]["flags"] == [] and lines[2]["flags"] == []
+
+    def test_line16_the_branch_is_step10(self):
+        check = _live_check()
+        assert check.BRANCH == "step10"
+        source = (ROOT / "scripts" / "live_check.py").read_text(encoding="utf-8")
+        assert "step9 head" not in source and "branch step9" not in source
 
 
 # =============================================================================
