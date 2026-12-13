@@ -1,6 +1,6 @@
 {
   "written_by": "tests/conftest.py, after a full, passing run of the whole suite",
-  "total": 769,
+  "total": 822,
   "by_file": {
     "tests/test_checks.py": 221,
     "tests/test_counts.py": 15,
@@ -9,6 +9,7 @@
     "tests/test_pipeline.py": 313,
     "tests/test_signoff.py": 9,
     "tests/test_step10.py": 38,
+    "tests/test_step10e.py": 53,
     "tests/test_step9.py": 156
   },
   "by_class": {
@@ -18,6 +19,8 @@
     "Test10aTheThreeCase": 8,
     "Test10cCarriedItems": 2,
     "Test10dTheLiveCheck": 2,
+    "Test10eItem1TheCostLines": 3,
+    "Test10eItem3TheExactPercentage": 49,
     "Test9aTheModel": 80,
     "Test9bTheCheck": 10,
     "Test9cHashes": 8,
@@ -37,7 +40,7 @@
     "TestDeploymentPins": 1,
     "TestDirectionCheck": 20,
     "TestEchoBack": 11,
-    "TestEverything": 2,
+    "TestEverything": 3,
     "TestExplainerHelpers": 12,
     "TestExplanationCards": 6,
     "TestFaTheSign": 32,

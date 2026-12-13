@@ -11,6 +11,8 @@
 #   applied_lines():      what the engine applied to a schedule (Step 10a)
 # =============================================================================
 
+from decimal import ROUND_HALF_UP, Decimal
+
 from config import (
     LINE_ITEMS, VALIDATION_RULES, SET_BOUNDS, SHIFT_BOUNDS,
     SET_SCHEDULE_BOUNDS, ADD_SCHEDULE_BOUNDS, SCENARIO_MAX_CHANGES,
@@ -304,15 +306,27 @@ def classify_request(results):
     return "CLEAR"
 
 
+def scale_percent(v):
+    """A scale factor's change as the echo and the applied line write it
+    (Step 10e): the percentage worked from the factor's decimal form and
+    rounded once, to one decimal place, half up, with no ".0" when whole. So
+    0.875 and 1.125 give "12.5", 0.8 gives "20" (not the float's
+    19.999999999999996), 2/3 gives "33.3" and 0.8875 gives "11.3", as the
+    figure check rounds it. The figure list registers the value as written
+    (src/figures.py)."""
+    exact = abs(Decimal(str(float(v))) - 1) * 100
+    shown = format(exact.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP), "f")
+    return shown[:-2] if shown.endswith(".0") else shown
+
+
 def _echo_one(t, op, v, driver_type):
     """Format one operation+value pair for echo_back. A schedule operation
     names the schedule, not the line (Step 10a)."""
     if op.endswith("_schedule"):
         t = SCHEDULE_PHRASE.get(t, t)
     if op in ("scale_driver", "scale_schedule"):
-        pct = (1 - v) * 100 if v < 1 else (v - 1) * 100
         direction = "reduce" if v < 1 else "increase"
-        return "{} {} by {:.0f} percent".format(direction, t, abs(pct))
+        return "{} {} by {} percent".format(direction, t, scale_percent(v))
     if op == "set_driver":
         basis = _GROWTH_BASIS.get(driver_type)
         if basis:
@@ -386,9 +400,8 @@ def _applied_one(change):
     if t not in SCHEDULE_PHRASE or not str(op).endswith("_schedule") or v is None:
         return None
     if op == "scale_schedule":
-        pct = (1 - v) * 100 if v < 1 else (v - 1) * 100
-        what = "{:.0f} percent {} in each forecast month".format(
-            abs(pct), "lower" if v < 1 else "higher")
+        what = "{} percent {} in each forecast month".format(
+            scale_percent(v), "lower" if v < 1 else "higher")
     elif op == "set_schedule":
         what = "set to {} in each forecast month".format(_count(v, t))
     elif op == "add_schedule":

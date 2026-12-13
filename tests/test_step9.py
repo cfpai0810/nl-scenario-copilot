@@ -992,20 +992,21 @@ class Test9gWords:
 # =============================================================================
 
 # The owner's live check, as the verdict's section 2 table gives it: the
-# single what-if (the parse and the explanation) and one three-case run
+# single what-if (the parse and the explanation) and one three-case run;
+# since Step 10e, the Step 10 check of 13 December 2026
 LIVE_CHECK = {
-    "single": {"date": "7 December 2026", "model": "claude-sonnet-5-5",
-               "input_tokens": 2679, "output_tokens": 707, "seconds": 7.1},
-    "three_case": {"date": "7 December 2026", "model": "claude-sonnet-5-5",
-                   "input_tokens": 447, "output_tokens": 462, "seconds": 3.6},
+    "single": {"date": "13 December 2026", "model": "claude-sonnet-5-5",
+               "input_tokens": 2902, "output_tokens": 801, "seconds": 6.6},
+    "three_case": {"date": "13 December 2026", "model": "claude-sonnet-5-5",
+                   "input_tokens": 635, "output_tokens": 459, "seconds": 3.4},
 }
 LIVE_SENTENCES = (
-    "On the sample, a single what-if on 7 December 2026 used 2,679 input and 707 "
-    "output tokens (thinking included), about 1.2 US cents at claude-sonnet-5-5's "
-    "rates, and the model took 7.1 seconds.",
-    "On the sample, a three-case run on 7 December 2026 used 447 input and 462 "
+    "On the sample, a single what-if on 13 December 2026 used 2,902 input and 801 "
+    "output tokens (thinking included), about 1.4 US cents at claude-sonnet-5-5's "
+    "rates, and the model took 6.6 seconds.",
+    "On the sample, a three-case run on 13 December 2026 used 635 input and 459 "
     "output tokens (thinking included), about 0.6 US cents at claude-sonnet-5-5's "
-    "rates, and the model took 3.6 seconds.")
+    "rates, and the model took 3.4 seconds.")
 WHAT = (("single", "a single what-if"), ("three_case", "a three-case run"))
 # A cost or time figure: US cents, a sub-unit amount of money, or seconds
 COST_OR_TIME = re.compile(r"US cents|\d\s*cents?\b|(?:EUR|USD|US\$|\$|\u20ac)\s?0\.\d|"
@@ -1076,13 +1077,13 @@ class Test9hClaimsFromTheMeasuredRun:
     def test_live_check_is_the_measured_run(self):
         import config
         assert config.LIVE_CHECK == LIVE_CHECK
-        # The single what-if is its two calls, summed
-        assert (2135 + 544, 373 + 334) == (2679, 707)
+        # The single what-if is its two calls, summed, and so are its seconds
+        assert (2135 + 767, 403 + 398, round(3.1 + 3.5, 1)) == (2902, 801, 6.6)
 
     def test_the_sentences_are_rebuilt_from_live_check_and_the_rates(self):
         import config
         from streamlit_app.lib.cost import live_check_cents, live_check_sentence
-        assert [str(live_check_cents(config.LIVE_CHECK[k])) for k, _ in WHAT] == ["1.2", "0.6"]
+        assert [str(live_check_cents(config.LIVE_CHECK[k])) for k, _ in WHAT] == ["1.4", "0.6"]
         built = tuple(_rebuilt(config.LIVE_CHECK[k], what) for k, what in WHAT)
         assert tuple(live_check_sentence(config.LIVE_CHECK[k], what)
                      for k, what in WHAT) == built == LIVE_SENTENCES

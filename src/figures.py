@@ -21,7 +21,9 @@
 # - the figures Step 10a adds to the prompts: a three-case run's range for
 #   Revenue as for EBIT, and how much larger the upside or the downside is
 #   (each worked from the run's exact values), and a schedule driver's
-#   spread as a percentage of its schedule.
+#   spread as a percentage of its schedule;
+# - since Step 10e, a scale's percentage as the echo and the applied line
+#   write it, to one decimal place.
 #
 # The parse is not checked, and the request is not a figure: a schedule
 # change belongs to the schedule ("new customers", "hires"), so a text that
@@ -195,9 +197,22 @@ def _leverage(b, deltas):
         b.add(EBIT_LABEL, abs(float(ebit["pct"]) / float(rev["pct"])), COUNT, 4)
 
 
+def _scale_as_written(factor) -> Decimal:
+    """A scale's percentage as the echo and the applied line write it (Step
+    10e, src/step4_validator.py scale_percent), with the change's sign. The
+    line rounds the factor's decimal form once; the figure beside it is the
+    float's percentage at four places, which the check rounds again, and the
+    two can differ (0.8875004 is written 11.2, and its figure, 11.25 at four
+    places, reads as 11.3), so the value as written is registered too."""
+    from src.step4_validator import scale_percent
+    written = Decimal(scale_percent(factor))
+    return -written if float(factor) < 1 else written
+
+
 def _driver_changes(b, base_context):
     """Each value driver the change moved: its base value and its new value,
-    and for a scale its percentage change, for a shift the points added."""
+    and for a scale its percentage change (also as the echo writes it), for a
+    shift the points added."""
     for ctx in base_context or ():
         line, op = ctx["target"], ctx["operation"]
         if line not in LINE_NAMES:
@@ -206,6 +221,7 @@ def _driver_changes(b, base_context):
         _driver_value(b, line, base_value)
         if op == "scale_driver":
             b.add(line, (new_value - 1) * 100, PERCENT, 4, variance=True)
+            b.add(line, _scale_as_written(new_value), PERCENT, 1, variance=True)
             _driver_value(b, line, base_value * new_value)
         else:
             _driver_value(b, line, new_value)
@@ -217,8 +233,9 @@ def _driver_changes(b, base_context):
 
 def _schedule_changes(b, changes):
     """A confirmed change to a hiring or customer schedule, under the
-    schedule's own names: a scale as its factor and percentage, a set, an
-    add or a shift as its quantity."""
+    schedule's own names: a scale as its factor and percentage (also as the
+    echo and the applied line write it), a set, an add or a shift as its
+    quantity."""
     for change in changes or ():
         line = change.get("target")
         if LINE_ITEMS.get(line) not in SCHEDULE_DRIVER_TYPES:
@@ -231,6 +248,7 @@ def _schedule_changes(b, changes):
             b.add(line, value, COUNT, 4, names=names)
             if change.get("operation") == "scale_schedule":
                 b.add(line, (float(value) - 1) * 100, PERCENT, 4, names=names)
+                b.add(line, _scale_as_written(value), PERCENT, 1, names=names)
 
 
 def _by_period(b, table, keys):
