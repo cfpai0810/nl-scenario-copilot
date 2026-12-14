@@ -9,6 +9,8 @@
 #   classify_request():   aggregate per-change results into one verdict
 #   echo_back():          restate the parsed scenario in plain English
 #   applied_lines():      what the engine applied to a schedule (Step 10a)
+#   scale_percent(), rate_percent(), count_shown(), scenario_value():
+#                         a change's value as P4 writes it (Steps 10e, 10e2)
 # =============================================================================
 
 from decimal import ROUND_HALF_UP, Decimal
@@ -306,17 +308,63 @@ def classify_request(results):
     return "CLEAR"
 
 
-def scale_percent(v):
-    """A scale factor's change as the echo and the applied line write it
-    (Step 10e): the percentage worked from the factor's decimal form and
-    rounded once, to one decimal place, half up, with no ".0" when whole. So
-    0.875 and 1.125 give "12.5", 0.8 gives "20" (not the float's
-    19.999999999999996), 2/3 gives "33.3" and 0.8875 gives "11.3", as the
-    figure check rounds it. The figure list registers the value as written
-    (src/figures.py)."""
-    exact = abs(Decimal(str(float(v))) - 1) * 100
-    shown = format(exact.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP), "f")
+def _one_place(exact):
+    """The one rule for a number P4 writes about a change (Steps 10e and
+    10e2): an exact Decimal (a percentage or a count) rounded once, to one
+    decimal place, half up, as the figure check rounds it, with no ".0" when
+    whole, and no sign on a zero."""
+    rounded = exact.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    if rounded == 0:
+        rounded = abs(rounded)
+    shown = format(rounded, "f")
     return shown[:-2] if shown.endswith(".0") else shown
+
+
+def scale_percent(v):
+    """A scale factor's change as the echo, the applied line and the base
+    context write it (Steps 10e and 10e2): the percentage worked from the
+    factor's decimal form, by the one rule. So 0.875 and 1.125 give "12.5",
+    0.8 gives "20" (not the float's 19.999999999999996), 2/3 gives "33.3" and
+    0.8875 gives "11.3". The figure list registers the value as written
+    (src/figures.py)."""
+    return _one_place(abs(Decimal(str(float(v))) - 1) * 100)
+
+
+def rate_percent(v):
+    """A rate (annual growth, monthly growth or a margin) as P4 writes it for
+    a set or a shift (Step 10e2): the rate itself, worked from its decimal
+    form, by the one rule, with its sign and a "%". So 0.125 gives "12.5%",
+    0.065 gives "6.5%", 0.12 gives "12%" and 0.4125 gives "41.3%". The figure
+    list registers the value as written (src/figures.py). A Decimal is taken
+    as it is."""
+    exact = v if isinstance(v, Decimal) else Decimal(str(float(v)))
+    return _one_place(exact * 100) + "%"
+
+
+def count_shown(v):
+    """A schedule's count (new hires or new customers per month) as the echo
+    and the applied line write it (Step 10e2): worked from its decimal form,
+    by the one rule. So 3 gives "3", 2.5 gives "2.5" and 2.25 gives "2.3".
+    The figure list registers the count as written (src/figures.py)."""
+    return _one_place(Decimal(str(float(v))))
+
+
+def scenario_value(ctx, value=None):
+    """The value a change gives its driver, as the table cell and the base
+    context write it (Step 10e2); value is one month's value from
+    ctx["by_period"], ctx["new_value"] by default. For a scale the engine
+    multiplies the driver value by the factor, over the whole horizon or in
+    the months named, so it is base times factor, worked from the two
+    decimal forms: Revenue's 12% scaled by 0.875 is 10.5%. Revenue scaled for
+    some months is the exception: the engine scales those months' revenue,
+    not the growth rate, so the rate is the base rate. For any other change
+    it is the value itself."""
+    value = ctx["new_value"] if value is None else value
+    if ctx.get("operation") != "scale_driver":
+        return value
+    if ctx.get("driver_type") == "seasonal_yoy" and ctx.get("periods", "all") != "all":
+        return ctx["base_value"]
+    return Decimal(str(float(ctx["base_value"]))) * Decimal(str(float(value)))
 
 
 def _echo_one(t, op, v, driver_type):
@@ -330,8 +378,10 @@ def _echo_one(t, op, v, driver_type):
     if op == "set_driver":
         basis = _GROWTH_BASIS.get(driver_type)
         if basis:
-            return "set the {} {} to {:.2f}".format(t, basis, v)
-        return "set {} to {:.2f}".format(t, v)
+            return "set the {} {} to {}".format(t, basis, rate_percent(v))
+        if driver_type == "fixed":
+            return "set {} to {} {:,.0f}".format(t, CURRENCY_CODE, v)
+        return "set {} to {}".format(t, rate_percent(v))
     if op == "shift_driver":
         if driver_type == "fixed":
             if v >= 0:
@@ -345,10 +395,10 @@ def _echo_one(t, op, v, driver_type):
         return "{} {} by {:.1f} percentage points".format(
             direction, t, abs(v) * 100)
     if op == "set_schedule":
-        return "set {} to {:.0f} per period".format(t, v)
+        return "set {} to {} per period".format(t, count_shown(v))
     if op == "add_schedule":
         direction = "add" if v > 0 else "remove"
-        return "{} {:.0f} per period for {}".format(direction, abs(v), t)
+        return "{} {} per period for {}".format(direction, count_shown(abs(v)), t)
     if op == "shift_schedule":
         when = "later" if v > 0 else "earlier"
         return "shift {} by {:.0f} month(s) {}".format(t, abs(v), when)
@@ -387,9 +437,10 @@ def echo_back(normalised_changes):
 
 
 def _count(n, target):
-    """A whole number of the schedule's own unit: "1 new hire", "2 new hires"."""
+    """A number of the schedule's own unit: "1 new hire", "2 new hires",
+    "2.5 new hires" (Step 10e2: count_shown)."""
     one, many = _SCHEDULE_UNIT[target]
-    shown = "{:.0f}".format(n)
+    shown = count_shown(n)
     return "{} {}".format(shown, one if shown == "1" else many)
 
 

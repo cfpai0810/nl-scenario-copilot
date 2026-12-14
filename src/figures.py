@@ -23,7 +23,11 @@
 #   (each worked from the run's exact values), and a schedule driver's
 #   spread as a percentage of its schedule;
 # - since Step 10e, a scale's percentage as the echo and the applied line
-#   write it, to one decimal place.
+#   write it, to one decimal place; since Step 10e2, also each rate a change
+#   names (the base and the new, and for a scale the rate it gives; for a
+#   change for some months, each month's), as the echo, the base context and
+#   the table cell write it, and a schedule's count as the echo and the
+#   applied line write it.
 #
 # The parse is not checked, and the request is not a figure: a schedule
 # change belongs to the schedule ("new customers", "hires"), so a text that
@@ -209,33 +213,67 @@ def _scale_as_written(factor) -> Decimal:
     return -written if float(factor) < 1 else written
 
 
+def _rate_as_written(b, line, rate):
+    """A rate as the echo, the base context and the table cell write it
+    (Step 10e2, src/step4_validator.py rate_percent), registered beside its
+    four-place figure. The line rounds the rate's decimal form once; the
+    check would round the four-place figure again, and the two can differ
+    (0.1124996 is written 11.2%, and its figure, 11.25 at four places, reads
+    as 11.3), so the value as written is registered too. A euro amount is
+    registered as it is."""
+    if LINE_ITEMS.get(line) == "fixed":
+        return
+    from src.step4_validator import rate_percent
+    b.add(line, Decimal(rate_percent(rate)[:-1]), PERCENT, 1)
+
+
+def _count_as_written(count) -> Decimal:
+    """A schedule's count as the echo and the applied line write it (Step
+    10e2, src/step4_validator.py count_shown), with the change's sign: the
+    lines write a count to one place, so 2.25 is written 2.3."""
+    from src.step4_validator import count_shown
+    written = Decimal(count_shown(abs(float(count))))
+    return -written if float(count) < 0 else written
+
+
 def _driver_changes(b, base_context):
-    """Each value driver the change moved: its base value and its new value,
-    and for a scale its percentage change (also as the echo writes it), for a
-    shift the points added."""
+    """Each value driver the change moved: its base value and its new value
+    (each rate also as the lines write it; for a scale, the value it gives,
+    as the table cell writes it), and for a scale its percentage change
+    (also as the echo writes it), for a shift the points added."""
+    from src.step4_validator import scenario_value
     for ctx in base_context or ():
         line, op = ctx["target"], ctx["operation"]
         if line not in LINE_NAMES:
             continue
-        base_value, new_value = float(ctx["base_value"]), float(ctx["new_value"])
+        base_value = float(ctx["base_value"])
         _driver_value(b, line, base_value)
-        if op == "scale_driver":
-            b.add(line, (new_value - 1) * 100, PERCENT, 4, variance=True)
-            b.add(line, _scale_as_written(new_value), PERCENT, 1, variance=True)
-            _driver_value(b, line, base_value * new_value)
-        else:
-            _driver_value(b, line, new_value)
-            if LINE_ITEMS.get(line) == "fixed":
-                b.add(line, new_value - base_value, MONEY, variance=True)
+        _rate_as_written(b, line, base_value)
+        # A change for some months carries each month's value (Step 10e2)
+        values = list((ctx.get("by_period") or {}).values()) or [ctx["new_value"]]
+        for value in dict.fromkeys(values):
+            new_value = float(value)
+            if op == "scale_driver":
+                b.add(line, (new_value - 1) * 100, PERCENT, 4, variance=True)
+                b.add(line, _scale_as_written(new_value), PERCENT, 1, variance=True)
+                applied = scenario_value(ctx, value)
+                _driver_value(b, line, float(applied))
+                _rate_as_written(b, line, applied)
             else:
-                b.add(line, (new_value - base_value) * 100, POINTS, 4, variance=True)
+                _driver_value(b, line, new_value)
+                _rate_as_written(b, line, new_value)
+                if LINE_ITEMS.get(line) == "fixed":
+                    b.add(line, new_value - base_value, MONEY, variance=True)
+                else:
+                    b.add(line, (new_value - base_value) * 100, POINTS, 4,
+                          variance=True)
 
 
 def _schedule_changes(b, changes):
     """A confirmed change to a hiring or customer schedule, under the
     schedule's own names: a scale as its factor and percentage (also as the
     echo and the applied line write it), a set, an add or a shift as its
-    quantity."""
+    quantity (a set's or an add's count also as they write it)."""
     for change in changes or ():
         line = change.get("target")
         if LINE_ITEMS.get(line) not in SCHEDULE_DRIVER_TYPES:
@@ -246,6 +284,8 @@ def _schedule_changes(b, changes):
             if value is None:
                 continue
             b.add(line, value, COUNT, 4, names=names)
+            if change.get("operation") in ("set_schedule", "add_schedule"):
+                b.add(line, _count_as_written(value), COUNT, 1, names=names)
             if change.get("operation") == "scale_schedule":
                 b.add(line, (float(value) - 1) * 100, PERCENT, 4, names=names)
                 b.add(line, _scale_as_written(value), PERCENT, 1, names=names)

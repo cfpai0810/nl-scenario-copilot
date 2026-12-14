@@ -388,7 +388,7 @@ class TestEchoBack:
     def test_set_reads_as_set_to(self):
         text = echo_back([{"target": "Revenue", "operation": "set_driver",
                            "value": 0.08, "driver_type": "seasonal_yoy", "periods": "all"}])
-        assert "set the Revenue annual growth rate to 0.08" in text
+        assert "set the Revenue annual growth rate to 8%" in text
 
     def test_shift_later(self):
         text = echo_back([{"target": "Personnel Cost", "operation": "shift_schedule",
@@ -768,7 +768,7 @@ class TestExplainerHelpers:
         text = describe_base_change({
             "target": "COGS", "driver_type": "margin_pct",
             "base_value": 0.418, "new_value": 0.45, "operation": "set_driver"})
-        assert "41.8%" in text and "45.0%" in text
+        assert "41.8%" in text and "45%" in text
 
     def test_describe_base_change_for_shift_fixed(self):
         text = describe_base_change({

@@ -36,7 +36,9 @@ from config import (
 from src import figures, lineage
 from src.hashing import file_sha256
 from src.model_call import call_model, text_of
-from src.step4_validator import SCHEDULE_PHRASE, applied_lines
+from src.step4_validator import (
+    SCHEDULE_PHRASE, applied_lines, rate_percent, scale_percent, scenario_value,
+)
 
 # Step 10a: the model uses only the figures the prompt gives. Each system
 # prompt holds this text once; the three-case prompt also holds the second.
@@ -173,20 +175,27 @@ def clean_markdown(text):
 
 def describe_base_change(ctx):
     """Describe one change relative to its base assumption, phrased per driver
-    type. ctx has target, driver_type, base_value, operation, new_value."""
+    type. ctx has target, driver_type, base_value, operation, new_value. A
+    rate and a scale's change are written as the echo writes them, by one
+    rule (Step 10e2: rate_percent and scale_percent); a shift's points and a
+    euro amount are written as before. A change for some months names them
+    (Step 10e2: describe_months_change)."""
     dt   = ctx["driver_type"]
     bv   = ctx["base_value"]
     nv   = ctx["new_value"]
     op   = ctx["operation"]
     tgt  = ctx["target"]
 
+    if ctx.get("periods", "all") != "all":
+        return describe_months_change(ctx)
+
     if op == "set_driver":
         if dt == "seasonal_yoy":
-            return "The base plan assumes {:.0%} annual growth for {}; this scenario sets it to {:.0%}.".format(bv, tgt, nv)
+            return "The base plan assumes {} annual growth for {}; this scenario sets it to {}.".format(rate_percent(bv), tgt, rate_percent(nv))
         if dt == "margin_pct":
-            return "The base assumes a {:.1%} margin for {}; this scenario sets it to {:.1%}.".format(bv, tgt, nv)
+            return "The base assumes a {} margin for {}; this scenario sets it to {}.".format(rate_percent(bv), tgt, rate_percent(nv))
         if dt == "growth_pct":
-            return "The base assumes {:.0%} monthly growth for {}; this scenario sets it to {:.0%}.".format(bv, tgt, nv)
+            return "The base assumes {} monthly growth for {}; this scenario sets it to {}.".format(rate_percent(bv), tgt, rate_percent(nv))
         if dt == "fixed":
             return "The base assumes {} {:,.0f} for {}; this scenario sets it to {} {:,.0f}.".format(CURRENCY_CODE, bv, tgt, CURRENCY_CODE, nv)
     if op == "shift_driver":
@@ -195,12 +204,101 @@ def describe_base_change(ctx):
             return "The base assumes {} {:,.0f} for {}; this scenario {} {} {:,.0f}, bringing it to {} {:,.0f}.".format(CURRENCY_CODE, bv, tgt, direction, CURRENCY_CODE, abs(nv - bv), CURRENCY_CODE, nv)
         pp = abs(nv - bv) * 100
         direction = "adds" if (nv - bv) > 0 else "subtracts"
-        return "The base assumes {:.1%} for {}; this scenario {} {:.1f} percentage points, bringing it to {:.1%}.".format(bv, tgt, direction, pp, nv)
+        return "The base assumes {} for {}; this scenario {} {:.1f} percentage points, bringing it to {}.".format(rate_percent(bv), tgt, direction, pp, rate_percent(nv))
     if op == "scale_driver":
         pct = (nv - 1) * 100
         direction = "increases" if pct > 0 else "reduces"
-        return "The base value for {} is scaled: this scenario {} it by {:.0f} percent.".format(tgt, direction, abs(pct))
+        return "The base value for {} is scaled: this scenario {} it by {} percent.".format(tgt, direction, scale_percent(nv))
     return ""
+
+
+_MONTHS_HEAD = {
+    "seasonal_yoy": "The base plan assumes {} annual growth for {}",
+    "margin_pct":   "The base assumes a {} margin for {}",
+    "growth_pct":   "The base plan assumes {} monthly growth for {}",
+}
+
+
+def month_groups(ctx):
+    """The months a change for some months names, grouped by equal value, in
+    month order (Step 10e2): [(value, [months])]. A value is what the engine
+    hands the words for that month: a set's value, a shift's base plus the
+    shift, a scale's factor."""
+    by_period = ctx.get("by_period") or {p: ctx["new_value"] for p in ctx["periods"]}
+    groups = {}
+    for p in sorted(by_period):
+        groups.setdefault(by_period[p], []).append(p)
+    return sorted(groups.items(), key=lambda g: g[1][0])
+
+
+def _month_number(p):
+    year, month = p.split("-")
+    return int(year) * 12 + int(month)
+
+
+def months_text(months):
+    """Months as the words name them (Step 10e2): one month as it is, three
+    or more months in a row as one range, any others listed."""
+    if len(months) == 1:
+        return months[0]
+    numbers = [_month_number(p) for p in months]
+    if len(months) >= 3 and numbers == list(range(numbers[0], numbers[0] + len(months))):
+        return "{} to {}".format(months[0], months[-1])
+    return "{} and {}".format(", ".join(months[:-1]), months[-1])
+
+
+def _applied_words(dt, value):
+    """A month's applied value in the base context's words: a euro amount,
+    or a rate with no unit after it ("to 36.6% that month": the check binds
+    "36.6% of revenue" to Revenue)."""
+    if dt == "fixed":
+        return "{} {:,.0f}".format(CURRENCY_CODE, value)
+    return rate_percent(value)
+
+
+def _month_change(ctx, value, months):
+    """What a change does in one group of months, after "this scenario"."""
+    dt, bv, op = ctx["driver_type"], ctx["base_value"], ctx["operation"]
+    that = "that month" if len(months) == 1 else "in each of those months"
+    if op == "scale_driver":
+        direction = "increases" if value > 1 else "reduces"
+        if dt == "seasonal_yoy":
+            whose = "that month's" if len(months) == 1 else "each of those months'"
+            return "{} {} revenue by {} percent".format(
+                direction, whose, scale_percent(value))
+        return "{} it by {} percent, to {} {}".format(
+            direction, scale_percent(value),
+            _applied_words(dt, scenario_value(ctx, value)), that)
+    if op == "shift_driver":
+        direction = "adds" if (value - bv) > 0 else "subtracts"
+        if dt == "fixed":
+            amount = "{} {:,.0f}".format(CURRENCY_CODE, abs(value - bv))
+        else:
+            amount = "{:.1f} percentage points".format(abs(value - bv) * 100)
+        return "{} {}, bringing it to {} {}".format(
+            direction, amount, _applied_words(dt, value), that)
+    return "sets it to {} {}".format(_applied_words(dt, value), that)
+
+
+def describe_months_change(ctx):
+    """Describe a change for some months only (Step 10e2): the base, then for
+    each group of months with one value, the months and what the change does
+    in them. "The base plan assumes 6% monthly growth for R&D Expense; in
+    2026-08 this scenario adds 0.5 percentage points, bringing it to 6.5%
+    that month." The forecast is not read here; the engine has applied it.
+    A rate's head names the base plan, as Revenue's does: the check reads
+    "growth" beside a line as a rise, and the plan as the comparator."""
+    dt, bv, tgt = ctx["driver_type"], ctx["base_value"], ctx["target"]
+    if dt == "fixed":
+        head = "The base assumes {} {:,.0f} for {}".format(CURRENCY_CODE, bv, tgt)
+    elif dt in _MONTHS_HEAD:
+        head = _MONTHS_HEAD[dt].format(rate_percent(bv), tgt)
+    else:
+        return ""
+    clauses = ["in {} this scenario {}".format(
+                   months_text(months), _month_change(ctx, value, months))
+               for value, months in month_groups(ctx)]
+    return head + "; " + "; ".join(clauses) + "."
 
 
 def build_base_context_text(base_context):
@@ -211,13 +309,14 @@ def build_base_context_text(base_context):
 
 
 def describe_driver_value(driver_type, value):
-    """Human-readable driver value, per driver type. Used in every table cell."""
+    """Human-readable driver value, per driver type. Used in every table cell.
+    A rate is written by the rule the echo uses (Step 10e2: rate_percent)."""
     if driver_type == "seasonal_yoy":
-        return "{:.0%} YoY growth".format(value)
+        return "{} YoY growth".format(rate_percent(value))
     if driver_type == "margin_pct":
-        return "{:.1%} of revenue".format(value)
+        return "{} of revenue".format(rate_percent(value))
     if driver_type == "growth_pct":
-        return "{:.0%} MoM growth".format(value)
+        return "{} MoM growth".format(rate_percent(value))
     if driver_type == "fixed":
         return "{} {:,.0f}".format(CURRENCY_CODE, value)
     if driver_type == "headcount_driven":
@@ -227,18 +326,46 @@ def describe_driver_value(driver_type, value):
     return str(value)
 
 
+def _month_cell_value(ctx, value):
+    """One group of months' value in the scenario cell (Step 10e2)."""
+    dt = ctx["driver_type"]
+    if dt == "seasonal_yoy" and ctx["operation"] == "scale_driver":
+        return "revenue {} percent {}".format(
+            scale_percent(value), "higher" if value > 1 else "lower")
+    applied = scenario_value(ctx, value)
+    if dt == "fixed":
+        return "{} {:,.0f}".format(CURRENCY_CODE, applied)
+    return rate_percent(applied)
+
+
+def scenario_cell(ctx):
+    """The scenario cell for one change. Over the whole horizon, the value
+    the engine applies; for some months only, the base value and then each
+    group of months with its applied value (Step 10e2): "6% MoM growth;
+    2026-08: 6.5%"."""
+    dt = ctx["driver_type"]
+    if ctx.get("periods", "all") == "all":
+        return describe_driver_value(dt, scenario_value(ctx))
+    parts = [describe_driver_value(dt, ctx["base_value"])]
+    for value, months in month_groups(ctx):
+        parts.append("{}: {}".format(months_text(months), _month_cell_value(ctx, value)))
+    return "; ".join(parts)
+
+
 def build_assumptions_rows(base_context):
     """Build assumptions-table rows from the base context of one scenario.
     Each row: the changed driver, its base value, and its scenario value,
-    both described in the driver's own units. Structured to extend to
-    several scenarios later by adding more value columns."""
+    both described in the driver's own units; for a scale, the value the
+    engine applies, not the factor, and for some months, each month's
+    value (Step 10e2: scenario_cell). Structured to extend to several
+    scenarios later by adding more value columns."""
     rows = []
     for ctx in base_context:
         dt = ctx["driver_type"]
         rows.append({
             "line":       ctx["target"],
             "base":       describe_driver_value(dt, ctx["base_value"]),
-            "scenario":   describe_driver_value(dt, ctx["new_value"]),
+            "scenario":   scenario_cell(ctx),
         })
     return rows
 

@@ -19,7 +19,8 @@ def apply_changes(base, normalised_changes):
     """Return a scenario model with changes applied to DEEP COPIES of the
     three mutable DataFrames. The base is never touched. Also returns the
     list of assumptions held constant, the base context (what each changed
-    driver was before), and two override dicts for the engine:
+    driver was before, and for a change for some months, each month's value
+    in month order, Step 10e2), and two override dicts for the engine:
       period_overrides  — {(line_item, period): driver_value}  (Phase 1)
       value_overrides   — {(line_item, period): resolved_value} (Phase 2)"""
     drivers   = base["drivers_df"].copy(deep=True)
@@ -52,11 +53,14 @@ def apply_changes(base, normalised_changes):
             else:
                 for p in periods:
                     value_overrides[(target, p)] = base_rev[p] * val
-            ctx_val = next(iter(vbp.values())) if vbp else val
+            # Each month's factor, so the words name the months (Step 10e2)
+            given = vbp if vbp else {p: val for p in periods}
+            by_period = {p: given[p] for p in sorted(given)}
             base_context.append({
                 "target": target, "driver_type": dtype,
                 "base_value": base_growth, "operation": op,
-                "new_value": ctx_val, "periods": periods})
+                "new_value": next(iter(by_period.values())), "periods": periods,
+                "by_period": by_period})
             continue
 
         # ── Per-period override on an in-loop value driver (Phase 1) ───
@@ -71,7 +75,6 @@ def apply_changes(base, normalised_changes):
                         period_overrides[(target, p)] = base_val + pval
                     else:
                         period_overrides[(target, p)] = base_val * pval
-                ctx_val = next(iter(vbp.values())) if vbp else val
             else:
                 if op == "set_driver":
                     resolved = val
@@ -81,11 +84,18 @@ def apply_changes(base, normalised_changes):
                     resolved = base_val * val
                 for p in periods:
                     period_overrides[(target, p)] = resolved
-                ctx_val = resolved
+            # The words read each month's value as a whole-horizon change
+            # gives it (Step 10e2): a set's value, a shift's base plus the
+            # shift, a scale's factor; the overrides above are what the
+            # forecast runs on.
+            given = vbp if vbp else {p: val for p in periods}
+            by_period = {p: base_val + given[p] if op == "shift_driver"
+                         else given[p] for p in sorted(given)}
             base_context.append({
                 "target": target, "driver_type": dtype,
                 "base_value": base_val, "operation": op,
-                "new_value": ctx_val, "periods": periods})
+                "new_value": next(iter(by_period.values())), "periods": periods,
+                "by_period": by_period})
             continue
 
         # ── Whole-horizon changes (periods == "all") ────────────────────

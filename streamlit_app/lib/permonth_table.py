@@ -7,12 +7,14 @@
 
 
 def _to_display(op, machine):
-    """Machine value -> friendly display string. '' for None (no change)."""
+    """Machine value -> friendly display string. '' for None (no change). A
+    scale's percentage is written as the echo writes it (Step 10e2:
+    scale_percent), so 0.875 shows "-12.5%", not "-12%"."""
     if machine is None:
         return ""
     if op == "scale_driver":
-        pct = (machine - 1.0) * 100.0
-        return "{:+.0f}%".format(pct)
+        from src.step4_validator import scale_percent
+        return "{}{}%".format("-" if machine < 1 else "+", scale_percent(machine))
     if op == "set_driver":
         return "{:g}".format(machine)
     if op == "shift_driver":
