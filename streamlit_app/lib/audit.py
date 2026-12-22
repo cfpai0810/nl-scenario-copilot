@@ -87,6 +87,25 @@ def sign_run(run_id, signed, acknowledged, links=None):
         if run["run_id"] == run_id:
             run.update(signed.record(acknowledged))
             run.update(links or {})
+            # Step 11: the row keeps the notes replaced before sign-off
+            run.setdefault("notes_replaced", [])
+            return run
+    return None
+
+
+def keep_note(run_id, note_record, replaced_record=None):
+    """Put the reviewer's note on the run it was written for (Step 11).
+    note_record is Note.record() from src/review_note.py, kept as
+    reviewer_note; replaced_record, when given, is the note it replaced,
+    kept in notes_replaced. Returns the row, or None when the run is not in
+    this session's list."""
+    _ensure_store()
+    for run in reversed(st.session_state["audit_runs"]):
+        if run["run_id"] == run_id:
+            kept = run.setdefault("notes_replaced", [])
+            if replaced_record is not None:
+                kept.append(replaced_record)
+            run["reviewer_note"] = note_record
             return run
     return None
 

@@ -34,7 +34,9 @@ from streamlit_app.lib.cost import estimate_cost, format_cost
 from streamlit_app.lib.charts import build_three_case_chart, chart_png_bytes
 from streamlit_app.lib.explanation_cards import render_explanation_cards
 from streamlit_app.lib.figure_box import figure_box_html
-from streamlit_app.lib.signoff_section import current_signoff, render_signoff
+from streamlit_app.lib.signoff_section import (
+    current_signoff, render_note, render_signoff,
+)
 
 from config import (
     LINE_ITEMS, DRIVER_DIRECTION, SCHEDULE_DRIVER_TYPES,
@@ -440,6 +442,9 @@ with tab_live:
             st.caption(format_cost(res["tokens_in"], res["tokens_out"],
                                    model=res["model"]))
 
+        # Step 11: the reviewer's note on this result, under its explanation
+        render_note(SIGNOFF_PREFIX, res)
+
         # The data stays a plain download; the report moves into Sign-off
         try:
             csv_data = three_case_csv_bytes(res["delta_rows"],
@@ -451,14 +456,15 @@ with tab_live:
         except Exception:
             st.caption("CSV download unavailable.")
 
-        def _report(status_line):
-            """The report as PDF bytes, with the sign-off status line."""
+        def _report(status_line, note=None):
+            """The report as PDF bytes, with the sign-off status line and
+            the reviewer's note that stands (Step 11)."""
             return three_case_pdf_bytes(
                 res["spreads"], res["delta_rows"], res["explanation"],
                 res["takeaways"], res["basis_text"],
                 case_monthly=res.get("case_monthly"), status_line=status_line,
                 model=res["model"], figure_flags=res["figure_flags"],
-                input_files=res["input_files"])
+                input_files=res["input_files"], note=note)
 
         # Sign-off: the engine's own warning for these cases is what is
         # outstanding (a narrow spread, said when the cases were set). No

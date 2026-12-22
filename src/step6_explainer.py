@@ -35,6 +35,8 @@ from config import (
 )
 from src import figures, lineage
 from src.hashing import file_sha256
+from src.review_note import NOTE_HEADING
+from src.signoff import pdf_name
 from src.model_call import call_model, text_of
 from src.step4_validator import (
     SCHEDULE_PHRASE, applied_lines, rate_percent, scale_percent, scenario_value,
@@ -92,6 +94,20 @@ def _input_files_section(input_files):
     return out
 
 
+def _note_section(note):
+    """The reviewer's note on a live web run (Step 11): its text, line
+    breaks kept, then who added it and when. Both are the reviewer's words,
+    so they are printed in the standard fonts' characters (pdf_name) and
+    escaped (pdf_safe). Nothing when there is no note."""
+    if note is None:
+        return []
+    return [_section_header(NOTE_HEADING.upper()), Spacer(1, 0.2 * cm),
+            Paragraph(pdf_safe(pdf_name(note.text)).replace("\n", "<br/>"), S_BODY),
+            Spacer(1, 0.1 * cm),
+            Paragraph(pdf_safe(pdf_name(note.line)), S_NOTE_LINE),
+            Spacer(1, 0.3 * cm)]
+
+
 def csv_hash_footer(input_files=None):
     """The CSV's input files (Step 9c): a blank line, then each input file
     with its full SHA-256, after the table."""
@@ -121,6 +137,8 @@ S_BODY_JUST = ParagraphStyle("BodyJust", fontName="Helvetica", fontSize=10,
                 textColor=BODY_DARK, leading=15, alignment=4)  # 4 = justified
 S_META    = ParagraphStyle("Meta",   fontName="Helvetica", fontSize=8,
                 textColor=MUTED, leading=12, alignment=TA_CENTER)
+S_NOTE_LINE = ParagraphStyle("NoteLine", fontName="Helvetica", fontSize=8,
+                textColor=MUTED, leading=12)
 S_TBL     = ParagraphStyle("Tbl",    fontName="Helvetica", fontSize=8.5,
                 textColor=BODY_DARK, leading=11)
 S_TBL_HDR = ParagraphStyle("TblHdr", fontName="Helvetica-Bold", fontSize=8.5,
@@ -1296,12 +1314,13 @@ def call_claude_explain_three_case(delta_rows, spreads, basis_text, client=None)
 
 
 def _three_case_story(spreads, delta_rows, explanation, takeaways, basis_text,
-                      *, model=MODEL, figure_flags=None, input_files=None):
+                      *, model=MODEL, figure_flags=None, input_files=None, note=None):
     """Build the reportlab story (list of flowables) for the three-case report.
     Shared by write_three_case_pdf (CLI, writes to file) and
     three_case_pdf_bytes (web, writes to BytesIO). Step 9: after the
     explanation, the figure check's flags and the input files with their
-    hashes; model is the model that served the run."""
+    hashes; model is the model that served the run. Step 11: note, the
+    reviewer's note on a live web run, follows the explanation."""
     now = datetime.now(timezone.utc)
     ts_log = now.isoformat()
     ebit_row = next((r for r in delta_rows if r["line"] == EBIT_LABEL), None)
@@ -1342,6 +1361,7 @@ def _three_case_story(spreads, delta_rows, explanation, takeaways, basis_text,
             story.append(Paragraph(para, S_BODY_JUST))
             story.append(Spacer(1, 0.22 * cm))
     story.append(Spacer(1, 0.2 * cm))
+    story.extend(_note_section(note))
     story.extend(_figure_check_section(figure_flags))
     story.extend(_input_files_section(input_files))
 

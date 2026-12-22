@@ -3550,7 +3550,8 @@ class TestStep5bSignOff:
         # After the result, at the level of its sibling sections, before the audit
         assert [m.value for m in live.markdown if m.value.startswith("#")] == [
             "#### Impact on the forecast (Jul-Dec 2026)",
-            "#### Full year with your scenario", "#### Sign-off"]
+            "#### Full year with your scenario", "#### Reviewer's note",
+            "#### Sign-off"]
         main = [m.value for m in at.main.markdown]
         assert main.index("#### Sign-off") < main.index("#### This session's audit")
         assert _section(at) == ["#### Sign-off", SENTENCE, _DRAFT_CHIP,
@@ -3714,7 +3715,8 @@ class TestStep5bSignOff:
         at = tc_result
         live = at.tabs[1]
         assert [m.value for m in live.markdown if m.value.startswith("#")] == [
-            "#### Profit and loss across cases", "#### Sign-off"]
+            "#### Profit and loss across cases", "#### Reviewer's note",
+            "#### Sign-off"]
         main = [m.value for m in at.main.markdown]
         assert main.index("#### Sign-off") < main.index("#### This session's audit")
         # COGS margin as derived is a narrow spread: the engine's own warning

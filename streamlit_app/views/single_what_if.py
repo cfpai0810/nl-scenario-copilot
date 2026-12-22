@@ -42,7 +42,9 @@ from streamlit_app.lib.charts import (
 )
 from streamlit_app.lib.explanation_cards import render_explanation_cards
 from streamlit_app.lib.figure_box import figure_box_html
-from streamlit_app.lib.signoff_section import current_signoff, render_signoff
+from streamlit_app.lib.signoff_section import (
+    current_signoff, render_note, render_signoff,
+)
 
 from config import EBIT_LABEL, CURRENCY_SYMBOL, EXAMPLE_MODEL
 from src import figures
@@ -651,8 +653,12 @@ with tab_live:
             st.caption(format_cost(res["tokens_in"], res["tokens_out"],
                                    model=res["model"]))
 
-        def _report(status_line):
-            """The report as PDF bytes, with the sign-off status line."""
+        # Step 11: the reviewer's note on this result, under its explanation
+        render_note(SIGNOFF_PREFIX, res)
+
+        def _report(status_line, note=None):
+            """The report as PDF bytes, with the sign-off status line and
+            the reviewer's note that stands (Step 11)."""
             _qe = None
             if res.get("quarterly"):
                 _qe = extract_quarterly_ebit(res["quarterly"])
@@ -664,7 +670,7 @@ with tab_live:
                 quarterly=res.get("quarterly"),
                 quarterly_ebit=_qe, status_line=status_line,
                 model=res["model"], figure_flags=res["figure_flags"],
-                input_files=res["input_files"])
+                input_files=res["input_files"], note=note)
 
         # Sign-off: the engine's own warnings for this run are what is
         # outstanding (the held-constant note above). The request last sent

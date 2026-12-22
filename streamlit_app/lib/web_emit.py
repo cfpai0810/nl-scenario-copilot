@@ -24,6 +24,7 @@ from src.step6_explainer import (
     _cover_block, _section_header, _assumptions_table, _delta_table,
     _held_constant_box, _takeaways_box, _monthly_table, _quarterly_table,
     _three_case_story, _figure_check_section, _input_files_section,
+    _note_section,
     csv_hash_footer,
     clean_markdown, pdf_safe, signed_money,
     S_BODY, S_BODY_JUST, S_META, RULE_COLOR, DARK_BLUE,
@@ -48,7 +49,7 @@ def scenario_pdf_bytes(request, echo, deltas, analysis_type, held_constant,
                        explanation, assumption_rows, takeaways,
                        monthly=None, quarterly=None, quarterly_ebit=None,
                        status_line=None, *, model=None, figure_flags=None,
-                       input_files=None):
+                       input_files=None, note=None):
     """Build the single-scenario report and return it as PDF bytes for a
     download button. Reuses the exact story-builders the CLI PDF uses; only
     the output target (a BytesIO buffer) and the skipped audit-file mutation
@@ -56,7 +57,9 @@ def scenario_pdf_bytes(request, echo, deltas, analysis_type, held_constant,
     printed under the cover; left as None, nothing is added. Step 9: model
     is the model that served the run (None is config's MODEL); after the
     held-constant box come the figure check's flags and the input files with
-    the first 12 characters of each SHA-256."""
+    the first 12 characters of each SHA-256. Step 11: note, the reviewer's
+    note on the live run, follows the explanation, in the DRAFT and the
+    FINAL PDF alike."""
     now = datetime.now(timezone.utc)
     ts_log = now.isoformat()
     buffer = BytesIO()
@@ -156,6 +159,7 @@ def scenario_pdf_bytes(request, echo, deltas, analysis_type, held_constant,
             story.append(Paragraph(para, S_BODY_JUST))
             story.append(Spacer(1, 0.22 * cm))
 
+    story.extend(_note_section(note))
     story.append(Spacer(1, 0.1 * cm))
     story.append(_held_constant_box(held_constant))
     story.append(Spacer(1, 0.4 * cm))
@@ -179,16 +183,19 @@ def scenario_pdf_bytes(request, echo, deltas, analysis_type, held_constant,
 
 def three_case_pdf_bytes(spreads, delta_rows, explanation, takeaways,
                          basis_text, case_monthly=None, status_line=None,
-                         *, model=None, figure_flags=None, input_files=None):
+                         *, model=None, figure_flags=None, input_files=None,
+                         note=None):
     """Build the three-case report and return it as PDF bytes. Reuses the same
     shared story builder the CLI PDF uses; only the output target differs.
     status_line is the live run's sign-off status (DRAFT or FINAL), printed
     under the cover; left as None, nothing is added. Step 9: model, the
-    figure check's flags and the input files, as the CLI's report."""
+    figure check's flags and the input files, as the CLI's report. Step 11:
+    note, the reviewer's note on the live run, after the explanation."""
     buffer = BytesIO()
     story = _three_case_story(spreads, delta_rows, explanation, takeaways,
                               basis_text, model=model or MODEL,
-                              figure_flags=figure_flags, input_files=input_files)
+                              figure_flags=figure_flags, input_files=input_files,
+                              note=note)
 
     if case_monthly:
         PAGE_W = A4[0] - 4 * cm
