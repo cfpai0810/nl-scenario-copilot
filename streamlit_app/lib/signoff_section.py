@@ -27,6 +27,10 @@
 # redraft is used; what is shown, printed and signed is the current draft
 # (shown). The page gives, when it runs the result, the prompts and the
 # run's figures (keep_basis).
+#
+# Step 11c: what is shown adds the earlier-note flag when the note the text
+# was redrafted with has been replaced, and the tokens of every redraft
+# attempt, failures included, to the result's own.
 # =============================================================================
 
 import hashlib
@@ -175,10 +179,27 @@ def standing_drafts(prefix, result):
 
 def shown(prefix, result):
     """The result as shown, printed and signed: with the current draft's
-    explanation and flags (the first draft's, until a redraft is used)."""
-    entry = redraft.current(standing_drafts(prefix, result))
-    return dict(result, explanation=entry["text"],
-                figure_flags=redraft.flags_of(entry))
+    explanation and flags (the first draft's, until a redraft is used).
+    Step 11c: the flags add the earlier-note flag when the note the text was
+    redrafted with has been replaced, and the tokens are every call's, each
+    redraft attempt's added to the run's, failures included."""
+    drafts = standing_drafts(prefix, result)
+    entry = redraft.current(drafts)
+    now = dict(result, explanation=entry["text"],
+               figure_flags=redraft.flags_shown(entry, note_for(prefix, result)))
+    if result.get("tokens_in") is not None:
+        more_in, more_out = redraft.redraft_tokens(drafts)
+        now.update(tokens_in=result["tokens_in"] + more_in,
+                   tokens_out=result["tokens_out"] + more_out)
+    return now
+
+
+def all_tokens(record):
+    """(input, output) tokens of an audit row's run, every redraft attempt's
+    added to its own, failures included (Step 11c); the row's own token
+    fields stay the first calls'."""
+    more_in, more_out = redraft.redraft_tokens(record.get("drafts") or [])
+    return record["tokens_in"] + more_in, record["tokens_out"] + more_out
 
 
 def _redraft(prefix, result, note, client):
@@ -240,7 +261,9 @@ def _choose(prefix, result, n, use):
 def _render_waiting(prefix, result, cards):
     """The redraft waiting for the reviewer's choice, as Redraft N (its
     attempt): its text (cards, the page's own), its changes from the current
-    text, its own box, and Use the redraft or Keep the current text."""
+    text, its own box, and Use the redraft or Keep the current text. The
+    box adds the earlier-note flag once the note the redraft was asked with
+    is replaced (Step 11c)."""
     drafts = standing_drafts(prefix, result)
     entry = redraft.waiting(drafts)
     if entry is None:
@@ -251,7 +274,8 @@ def _render_waiting(prefix, result, cards):
     st.markdown("<div class='sc-redraft-diff'>{}</div>".format(
         diff_html(redraft.current(drafts)["text"], entry["text"]).replace("$", "&#36;")),
         unsafe_allow_html=True)
-    st.markdown(figure_box_html(redraft.flags_of(entry)), unsafe_allow_html=True)
+    st.markdown(figure_box_html(redraft.flags_shown(entry, note_for(prefix, result))),
+                unsafe_allow_html=True)
     use, keep = st.columns(2)
     use.button(redraft.USE, key=prefix + "use_redraft", type="primary",
                on_click=_choose, args=(prefix, result, entry["n"], True))

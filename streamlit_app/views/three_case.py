@@ -35,7 +35,7 @@ from streamlit_app.lib.charts import build_three_case_chart, chart_png_bytes
 from streamlit_app.lib.explanation_cards import render_explanation_cards
 from streamlit_app.lib.figure_box import figure_box_html
 from streamlit_app.lib.signoff_section import (
-    current_signoff, keep_basis, render_note, render_signoff, shown, timed,
+    all_tokens, current_signoff, keep_basis, render_note, render_signoff, shown, timed,
 )
 
 from config import (
@@ -452,8 +452,9 @@ with tab_live:
         render_explanation_cards(now["takeaways"], now["explanation"])
         st.markdown(figure_box_html(now["figure_flags"]), unsafe_allow_html=True)
 
-        if res.get("tokens_in") is not None:
-            st.caption(format_cost(res["tokens_in"], res["tokens_out"],
+        # Every call's tokens, each redraft attempt's added (Step 11c)
+        if now.get("tokens_in") is not None:
+            st.caption(format_cost(now["tokens_in"], now["tokens_out"],
                                    model=res["model"]))
 
         # Step 11: the reviewer's note on this result, under its
@@ -516,5 +517,5 @@ if runs:
         if audit.signed_line(r):
             st.caption(audit.signed_line(r))
         if r.get("tokens_in") is not None:
-            st.caption(format_cost(r["tokens_in"], r["tokens_out"],
-                                   model=r.get("model")))
+            # Every call's tokens, the redrafts' added (Step 11c)
+            st.caption(format_cost(*all_tokens(r), model=r.get("model")))

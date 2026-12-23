@@ -99,7 +99,10 @@ st.write(
     "not say which words come from the note. The reviewer sees the redraft "
     "with its changes marked and uses it or keeps the current text before "
     "signing; every draft stays on record, and the PDF lists the drafts not "
-    "signed.")
+    "signed. If the note is replaced after a redraft was asked with it, that "
+    "text carries one more flag, saying it was redrafted with an earlier note, "
+    "until the note is put back word for word. The cost line counts every call "
+    "made for the result, each redraft's included, a failed one too.")
 
 st.info(
     "In one line: the model reads your request and writes the explanation; "
