@@ -35,7 +35,7 @@ from config import (
 )
 from src import figures, lineage
 from src.hashing import file_sha256
-from src.review_note import NOTE_HEADING
+from src.review_note import EARLIER_HEADING, NOTE_HEADING
 from src.signoff import pdf_name
 from src.model_call import call_model, text_of
 from src.step4_validator import (
@@ -106,6 +106,29 @@ def _note_section(note):
             Spacer(1, 0.1 * cm),
             Paragraph(pdf_safe(pdf_name(note.line)), S_NOTE_LINE),
             Spacer(1, 0.3 * cm)]
+
+
+def _earlier_section(earlier):
+    """The drafts not signed on a live web run (Step 11): under
+    EARLIER_HEADING, each draft's label and "not signed", its text, then its
+    flags, or the line that says nothing was flagged. Nothing when there are
+    none (lib/redraft.py's earlier)."""
+    if not earlier:
+        return []
+    out = [_section_header(EARLIER_HEADING.upper()), Spacer(1, 0.2 * cm)]
+    for item in earlier:
+        out.append(Paragraph("<b>{}</b>, {}".format(
+            pdf_safe(item["label"]), pdf_safe(item["status"])), S_BODY))
+        out.append(Spacer(1, 0.1 * cm))
+        for para in re.split(r'\n\s*\n', clean_markdown(item["text"])):
+            para = " ".join(para.split())
+            if para:
+                out.append(Paragraph(para, S_NOTE_LINE))
+                out.append(Spacer(1, 0.1 * cm))
+        for line in item["flags"] or [figures.NOTHING_TO_FLAG]:
+            out.append(Paragraph(pdf_safe(line), S_NOTE_LINE))
+        out.append(Spacer(1, 0.25 * cm))
+    return out
 
 
 def csv_hash_footer(input_files=None):
@@ -1257,13 +1280,10 @@ def three_case_lines(delta_rows, spreads):
     return lines
 
 
-def call_claude_explain_three_case(delta_rows, spreads, basis_text, client=None):
-    """The model narrates across the three cases; the numbers are already
-    computed. Through src/model_call.py: returns the CallResult, whose text
-    is the explanation; a reply with no text raises ModelCallFailed."""
-    client = client or globals().get("client")
-    if client is None:
-        raise RuntimeError("No Anthropic client available.")
+def build_three_case_prompt(delta_rows, spreads, basis_text):
+    """The prompts for the three-case explanation, (system, user). Apart
+    from the call (Step 11), so the page can ask for a redraft with the
+    same prompts; the words are as before."""
     by = {r["line"]: r for r in delta_rows}
     e  = by.get(EBIT_LABEL)
     driver_lines = []
@@ -1307,6 +1327,19 @@ def call_claude_explain_three_case(delta_rows, spreads, basis_text, client=None)
         differences="\n".join(three_case_lines(delta_rows, spreads)),
     )
 
+    return system_prompt, user_prompt
+
+
+def call_claude_explain_three_case(delta_rows, spreads, basis_text, client=None):
+    """The model narrates across the three cases; the numbers are already
+    computed. Through src/model_call.py: returns the CallResult, whose text
+    is the explanation; a reply with no text raises ModelCallFailed."""
+    client = client or globals().get("client")
+    if client is None:
+        raise RuntimeError("No Anthropic client available.")
+    system_prompt, user_prompt = build_three_case_prompt(
+        delta_rows, spreads, basis_text)
+
     print("\n[..] Explaining the three cases with Claude...")
     result = call_model(client, system=system_prompt, user=user_prompt)
     text_of(result)
@@ -1314,13 +1347,15 @@ def call_claude_explain_three_case(delta_rows, spreads, basis_text, client=None)
 
 
 def _three_case_story(spreads, delta_rows, explanation, takeaways, basis_text,
-                      *, model=MODEL, figure_flags=None, input_files=None, note=None):
+                      *, model=MODEL, figure_flags=None, input_files=None, note=None,
+                      earlier=None):
     """Build the reportlab story (list of flowables) for the three-case report.
     Shared by write_three_case_pdf (CLI, writes to file) and
     three_case_pdf_bytes (web, writes to BytesIO). Step 9: after the
     explanation, the figure check's flags and the input files with their
     hashes; model is the model that served the run. Step 11: note, the
-    reviewer's note on a live web run, follows the explanation."""
+    reviewer's note on a live web run, follows the explanation, and earlier,
+    the drafts not signed, follows the note."""
     now = datetime.now(timezone.utc)
     ts_log = now.isoformat()
     ebit_row = next((r for r in delta_rows if r["line"] == EBIT_LABEL), None)
@@ -1362,6 +1397,7 @@ def _three_case_story(spreads, delta_rows, explanation, takeaways, basis_text,
             story.append(Spacer(1, 0.22 * cm))
     story.append(Spacer(1, 0.2 * cm))
     story.extend(_note_section(note))
+    story.extend(_earlier_section(earlier))
     story.extend(_figure_check_section(figure_flags))
     story.extend(_input_files_section(input_files))
 

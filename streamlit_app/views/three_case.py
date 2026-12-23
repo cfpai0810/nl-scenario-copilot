@@ -35,7 +35,7 @@ from streamlit_app.lib.charts import build_three_case_chart, chart_png_bytes
 from streamlit_app.lib.explanation_cards import render_explanation_cards
 from streamlit_app.lib.figure_box import figure_box_html
 from streamlit_app.lib.signoff_section import (
-    current_signoff, render_note, render_signoff,
+    current_signoff, keep_basis, render_note, render_signoff, shown, timed,
 )
 
 from config import (
@@ -326,6 +326,7 @@ with tab_live:
                 with st.spinner("Running all three cases and explaining..."):
                     try:
                         from src.step6_explainer import (
+                            build_three_case_prompt,
                             build_three_case_takeaways,
                             call_claude_explain_three_case,
                         )
@@ -338,7 +339,8 @@ with tab_live:
                             delta_rows, list(spreads.keys()))
                         basis_text = "; ".join(
                             sorted({sp["basis"] for sp in spreads.values()}))
-                        explained = call_claude_explain_three_case(
+                        explained, seconds = timed(
+                            call_claude_explain_three_case,
                             delta_rows, spreads, basis_text, client=client)
                         explanation = explained.text
                         explain_in = explained.input_tokens
@@ -347,10 +349,11 @@ with tab_live:
 
                         # The figure check on the takeaways and the analysis
                         # (Step 9b): it flags, never blocks
+                        run_figures = figures.three_case(
+                            delta_rows, spreads, case_monthly=case_monthly)
                         figure_flags = figures.check(
                             figures.explained_text(takeaways, explanation),
-                            figures.three_case(delta_rows, spreads,
-                                               case_monthly=case_monthly))
+                            run_figures)
                         input_files = run_input_files()
 
                         cost_est = estimate_cost(explain_in, explain_out,
@@ -386,6 +389,14 @@ with tab_live:
                             "input_files": input_files,
                             "run_id": run["run_id"],
                         }
+                        # What a redraft needs (Step 11): the same prompts,
+                        # the run's figures, the first call
+                        _system, _user = build_three_case_prompt(
+                            delta_rows, spreads, basis_text)
+                        keep_basis(SIGNOFF_PREFIX, run["run_id"],
+                                   system=_system, user=_user,
+                                   run_figures=run_figures, reply=explained,
+                                   seconds=seconds)
                         st.session_state.tc_phase = "result"
                         st.rerun()
                     except Exception as exc:
@@ -395,6 +406,9 @@ with tab_live:
     if st.session_state.tc_phase == "result" and st.session_state.tc_result:
         res = st.session_state.tc_result
         signed = current_signoff(SIGNOFF_PREFIX, res)
+        # Step 11: the explanation shown, printed and signed is the current
+        # draft's (the run's, until a redraft is used)
+        now = shown(SIGNOFF_PREFIX, res)
         st.markdown("---")
         st.markdown(status_chip_html(audit.DRAFT if signed is None else audit.FINAL),
                     unsafe_allow_html=True)
@@ -435,15 +449,19 @@ with tab_live:
 
         st.divider()
 
-        render_explanation_cards(res["takeaways"], res["explanation"])
-        st.markdown(figure_box_html(res["figure_flags"]), unsafe_allow_html=True)
+        render_explanation_cards(now["takeaways"], now["explanation"])
+        st.markdown(figure_box_html(now["figure_flags"]), unsafe_allow_html=True)
 
         if res.get("tokens_in") is not None:
             st.caption(format_cost(res["tokens_in"], res["tokens_out"],
                                    model=res["model"]))
 
-        # Step 11: the reviewer's note on this result, under its explanation
-        render_note(SIGNOFF_PREFIX, res)
+        # Step 11: the reviewer's note on this result, under its
+        # explanation, and the redraft of the explanation. No input is on
+        # screen with a result, so it is never stale.
+        render_note(SIGNOFF_PREFIX, res, client=client,
+                    cards=lambda text: render_explanation_cards(
+                        res["takeaways"], text))
 
         # The data stays a plain download; the report moves into Sign-off
         try:
@@ -456,15 +474,16 @@ with tab_live:
         except Exception:
             st.caption("CSV download unavailable.")
 
-        def _report(status_line, note=None):
-            """The report as PDF bytes, with the sign-off status line and
-            the reviewer's note that stands (Step 11)."""
+        def _report(status_line, note=None, earlier=None):
+            """The report as PDF bytes, with the sign-off status line, the
+            current draft's explanation, the reviewer's note that stands and
+            the drafts not signed (Step 11)."""
             return three_case_pdf_bytes(
-                res["spreads"], res["delta_rows"], res["explanation"],
+                res["spreads"], res["delta_rows"], now["explanation"],
                 res["takeaways"], res["basis_text"],
                 case_monthly=res.get("case_monthly"), status_line=status_line,
-                model=res["model"], figure_flags=res["figure_flags"],
-                input_files=res["input_files"], note=note)
+                model=res["model"], figure_flags=now["figure_flags"],
+                input_files=res["input_files"], note=note, earlier=earlier)
 
         # Sign-off: the engine's own warning for these cases is what is
         # outstanding (a narrow spread, said when the cases were set). No

@@ -444,7 +444,11 @@ class Test10dTheLiveCheck:
     def test_line16_the_new_prompts(self, base, tmp_path, monkeypatch):
         client = Scripted([_ok(PARSE), _ok(TEXT), _ok(TEXT3)])
         lines, _ = _live_check_run(client, tmp_path, monkeypatch)
-        assert [line["call"] for line in lines] == ["parse", "explain", "three-case"]
+        # Step 11's redraft of the single what-if's explanation follows it
+        assert [line["call"] for line in lines] == [
+            "parse", "explain", "redraft (single)", "three-case"]
+        del lines[2]
+        del client.requests[2]
         assert lines[0]["text"] == ECHO
         system, user = _single_prompt(base)
         assert client.requests[1]["system"] == system
@@ -457,7 +461,8 @@ class Test10dTheLiveCheck:
 
     def test_line16_the_branch_is_step10(self):
         check = _live_check()
-        assert check.BRANCH == "step10"
+        # Step 11 moved the live check on to its own branch
+        assert check.BRANCH == "step11"
         source = (ROOT / "scripts" / "live_check.py").read_text(encoding="utf-8")
         assert "step9 head" not in source and "branch step9" not in source
 

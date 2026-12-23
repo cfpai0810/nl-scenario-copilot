@@ -1,7 +1,7 @@
-"""The owner's live check (Step 9, section 7; Step 10d): the app's model
-path, once, on the sample, with the owner's own key.
+"""The owner's live check (Step 9, section 7; Step 10d; Step 11): the app's
+model path on the sample, with the owner's own key.
 
-    python scripts/live_check.py --expect-head <step10 head> --out <results.jsonl>
+    python scripts/live_check.py --expect-head <step11 head> --out <results.jsonl>
 
 It runs the single what-if "Cut marketing spend by 20 percent" (the parse,
 then the explanation) and one three-case run (Revenue and COGS, the cases
@@ -17,12 +17,20 @@ tokens, the failure code if any, the figure check's flags on the text the
 app would show, the input files' SHA-256, the text (exactly what the app
 would show for that call: the parse's echo of what it understood, or each
 explanation; null for a failure, or for a parse that gives nothing to run)
-and the seconds the call took, to one decimal place (Step 9g). It writes no
+and the seconds the call took, to one decimal place (Step 9g).
+
+After the single what-if's explanation (Step 11) it asks for one redraft of
+it, "redraft (single)", with the note in REDRAFTS, as the page's Redraft
+with this note asks (streamlit_app/lib/redraft.py): the explanation only,
+checked with the takeaways as the first was. Its line also holds its note,
+its attribution flag (or null) and the SHA-256 of the draft it came from
+(parent_sha256). An explanation that fails leaves no draft, so no redraft
+is asked for. It writes no
 key, no request id and no model text beyond what the app itself shows (a
 flag quotes the words it flags, as the app's box does). It writes nothing
 else, anywhere: no report, no CSV and no audit line.
 
-Before anything is sent it checks that the clone is on branch step10, at
+Before anything is sent it checks that the clone is on branch step11, at
 the head given, with no change to a tracked file; and that --out is outside
 the clone. The key is read from ANTHROPIC_API_KEY only, and no .env file is
 read. The client is built
@@ -45,8 +53,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 API_URL = "https://api.anthropic.com"
-BRANCH = "step10"
+BRANCH = "step11"
 APP = "P4"
+# The redraft call (Step 11): its name and its note, exactly
+REDRAFTS = [
+    ("redraft (single)", "The lower new-customer target reflects pausing the "
+                         "paid-search channel, agreed at the July steering meeting."),
+]
+NOTE_BY = "The owner (live check)"
 REQUEST = "Cut marketing spend by 20 percent"
 THREE_CASE_DRIVERS = ("Revenue", "COGS")
 
@@ -131,8 +145,35 @@ class _Calls:
         return result
 
 
+def _redraft_lines(client, system_prompt, user_prompt, draft, takeaways,
+                   run_figures, input_files) -> list[dict]:
+    """The redraft of the single what-if's explanation (Step 11), asked with
+    its note as the page asks, never retried: the explanation only, checked
+    with the takeaways against the run's figures, as the first was."""
+    from datetime import datetime, timezone
+    from src import figures, lineage
+    from src.review_note import Note, attribution_flag
+    from streamlit_app.lib import redraft
+    lines = []
+    for call, said in REDRAFTS:
+        note = Note(NOTE_BY, said, datetime.now(timezone.utc))
+        _, _, result, seconds = redraft.ask(client, system_prompt, user_prompt, draft,
+                                            note)
+        flags = text = None
+        if result.ok:
+            text = result.text
+            flags = figures.check(figures.explained_text(takeaways, text), run_figures)
+        line = _line(call, result, flags, input_files, text, seconds)
+        line.update({"note": note.text,
+                     "attribution": None if text is None else attribution_flag(text, note),
+                     "parent_sha256": lineage.text_sha256(draft)})
+        lines.append(line)
+    return lines
+
+
 def run(client, out: Path) -> list[dict]:
-    """The two runs, each call's line written to out as it comes. Returns the lines."""
+    """The two runs, each call's line written to out as it comes, the
+    single what-if's redraft after its explanation. Returns the lines."""
     import src.step3_scenario_parser as parser
     import src.step6_explainer as explainer
     from main import load_base_model
@@ -199,6 +240,15 @@ def run(client, out: Path) -> list[dict]:
             write("explain", figures.check(
                 figures.explained_text(takeaways, explained.text), run_figures),
                 explained.text)
+            system_prompt, user_prompt = explainer.build_explain_prompt(
+                REQUEST, echo_back(normalised), deltas, analysis, held,
+                explainer.build_base_context_text(context), changes=normalised)
+            for line in _redraft_lines(client, system_prompt, user_prompt,
+                                       explained.text, takeaways, run_figures,
+                                       input_files):
+                lines.append(line)
+                with open(out, "a", encoding="utf-8", newline="\n") as fh:
+                    fh.write(json.dumps(line) + "\n")
 
     # One three-case run: Revenue and COGS, the cases derived from history
     spreads = {}

@@ -759,7 +759,7 @@ def _live_check():
     return module
 
 
-def _git_says(branch="step10", head="1" * 40, changed=""):
+def _git_says(branch="step11", head="1" * 40, changed=""):
     answers = {("rev-parse", "--abbrev-ref", "HEAD"): branch,
                ("rev-parse", "HEAD"): head,
                ("status", "--porcelain", "--untracked-files=no"): changed}
@@ -800,7 +800,7 @@ def _live_check_run(client, tmp_path, monkeypatch, ticks=None):
 
 class TestLiveCheckGates:
     @pytest.mark.parametrize("git, said", [
-        (dict(branch="main"), "not step10"),
+        (dict(branch="main"), "not step11"),
         (dict(head="2" * 40), "the head is"),
         (dict(changed=" M config.py"), "a tracked file has changed"),
     ], ids=["another branch", "another head", "a changed file"])
@@ -859,9 +859,14 @@ class TestLiveCheckLines:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "stand-in")
         client = Scripted([_ok(PARSE), _ok(TEXT), _ok(TEXT3)])
         lines, raw = _live_check_run(client, tmp_path, monkeypatch)
-        assert [line["call"] for line in lines] == ["parse", "explain", "three-case"]
-        assert len(client.requests) == 3
+        # Step 11's redraft of the single what-if's explanation follows it
+        # (its own tests are in test_step11); the three-case runs after it
+        assert [line["call"] for line in lines] == [
+            "parse", "explain", "redraft (single)", "three-case"]
+        assert len(client.requests) == 4
         assert all(set(request) == REQUEST_KEYS for request in client.requests)
+        redrafted = lines.pop(2)
+        assert set(redrafted) == LIVE_LINE_KEYS | {"note", "attribution", "parent_sha256"}
         for line in lines:
             assert set(line) == LIVE_LINE_KEYS
             assert (line["app"], line["model_asked"], line["model_served"],
@@ -870,7 +875,8 @@ class TestLiveCheckLines:
             assert line["input_files"] == INPUTS
         assert lines[0]["flags"] is None                  # the parse is not checked
         assert lines[1]["flags"] == [] and lines[2]["flags"] == []
-        assert len(read) == 2
+        # The redraft is checked as the explanation was
+        assert len(read) == 3
         # What the app shows for each call: the parse's echo, then each
         # explanation
         assert [line["text"] for line in lines] == [ECHO, TEXT, TEXT3]
@@ -914,7 +920,8 @@ class TestLiveCheck9g:
             self, tmp_path, monkeypatch, cli, capsys):
         outcomes = [_ok(PARSE), _ok(TEXT), _ok(TEXT3)]
         lines, _ = _live_check_run(Scripted(outcomes), tmp_path, monkeypatch)
-        texts = [line["text"] for line in lines]
+        # Step 11's redraft line aside (test_step11 covers it)
+        texts = [line["text"] for line in lines if line["call"] != "redraft (single)"]
         at, _ = _live("explain", [_ok(PARSE), _ok(TEXT)], monkeypatch)
         single = _result(at, "explain")
         at, _ = _live("three-case", [_ok(TEXT3)], monkeypatch)
@@ -945,7 +952,9 @@ class TestLiveCheck9g:
         lines, raw = _live_check_run(Scripted([_ok(PARSE), _ok(TEXT), _ok(TEXT3)]),
                                      tmp_path, monkeypatch,
                                      ticks=[100.0, 112.34, 200.0, 201.0, 300.0, 305.5])
-        assert [line["seconds"] for line in lines] == [12.3, 1.0, 5.5]
+        # The three calls of Step 10; Step 11's redraft times its own call
+        assert [line["seconds"] for line in lines
+                if line["call"] != "redraft (single)"] == [12.3, 1.0, 5.5]
         assert '"seconds": 12.3' in raw
 
     def test_no_line_holds_a_request_id(self, tmp_path, monkeypatch):

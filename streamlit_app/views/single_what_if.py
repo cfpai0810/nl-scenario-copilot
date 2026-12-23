@@ -43,7 +43,7 @@ from streamlit_app.lib.charts import (
 from streamlit_app.lib.explanation_cards import render_explanation_cards
 from streamlit_app.lib.figure_box import figure_box_html
 from streamlit_app.lib.signoff_section import (
-    current_signoff, render_note, render_signoff,
+    current_signoff, keep_basis, render_note, render_signoff, shown, timed,
 )
 
 from config import EBIT_LABEL, CURRENCY_SYMBOL, EXAMPLE_MODEL
@@ -410,7 +410,7 @@ with tab_live:
                                 build_assumptions_rows,
                                 build_takeaways, build_monthly_rows,
                                 build_quarterly_rows,
-                                call_claude_explain)
+                                build_explain_prompt, call_claude_explain)
 
                             scenario_model, held_constant, base_context, \
                                 po, vo = apply_changes(
@@ -454,7 +454,8 @@ with tab_live:
                             assumption_rows = build_assumptions_rows(
                                 base_context)
                             takeaways = build_takeaways(deltas, analysis)
-                            explained = call_claude_explain(
+                            explained, seconds = timed(
+                                call_claude_explain,
                                 p["request"], echo, deltas, analysis,
                                 held_constant, base_ctx_text, client=client,
                                 changes=run_normalised)
@@ -463,13 +464,14 @@ with tab_live:
 
                             # The figure check on the takeaways and the
                             # explanation (Step 9b): it flags, never blocks
+                            run_figures = figures.single(
+                                deltas, base_context=base_context,
+                                changes=run_normalised, monthly=monthly,
+                                quarterly=quarterly,
+                                periods=base["forecast_periods"])
                             figure_flags = figures.check(
                                 figures.explained_text(takeaways, explanation),
-                                figures.single(
-                                    deltas, base_context=base_context,
-                                    changes=run_normalised, monthly=monthly,
-                                    quarterly=quarterly,
-                                    periods=base["forecast_periods"]))
+                                run_figures)
                             input_files = run_input_files()
 
                             total_in = (p["parse_tokens_in"]
@@ -514,6 +516,16 @@ with tab_live:
                                 "input_files": input_files,
                                 "run_id": run["run_id"],
                             }
+                            # What a redraft needs (Step 11): the same
+                            # prompts, the run's figures, the first call
+                            _system, _user = build_explain_prompt(
+                                p["request"], echo, deltas, analysis,
+                                held_constant, base_ctx_text,
+                                changes=run_normalised)
+                            keep_basis(SIGNOFF_PREFIX, run["run_id"],
+                                       system=_system, user=_user,
+                                       run_figures=run_figures,
+                                       reply=explained, seconds=seconds)
                             st.session_state.phase = "result"
                             st.rerun()
 
@@ -524,6 +536,9 @@ with tab_live:
     if st.session_state.phase == "result" and st.session_state.result:
         res = st.session_state.result
         signed = current_signoff(SIGNOFF_PREFIX, res)
+        # Step 11: the explanation shown, printed and signed is the current
+        # draft's (the run's, until a redraft is used)
+        now = shown(SIGNOFF_PREFIX, res)
         st.markdown("---")
         st.markdown(status_chip_html(audit.DRAFT if signed is None else audit.FINAL),
                     unsafe_allow_html=True)
@@ -646,42 +661,48 @@ with tab_live:
         st.divider()
 
         render_explanation_cards(
-            res["takeaways"], res["explanation"], res["held_constant"])
-        st.markdown(figure_box_html(res["figure_flags"]), unsafe_allow_html=True)
+            now["takeaways"], now["explanation"], now["held_constant"])
+        st.markdown(figure_box_html(now["figure_flags"]), unsafe_allow_html=True)
 
         if res.get("tokens_in") is not None:
             st.caption(format_cost(res["tokens_in"], res["tokens_out"],
                                    model=res["model"]))
 
-        # Step 11: the reviewer's note on this result, under its explanation
-        render_note(SIGNOFF_PREFIX, res)
+        # The request last sent with "Interpret this" must be the one this
+        # result was made from
+        _stale = st.session_state.get(_ASKED_KEY, res["request"]) != res["request"]
+        # Step 11: the reviewer's note on this result, under its
+        # explanation, and the redraft of the explanation
+        render_note(SIGNOFF_PREFIX, res, client=client, stale=_stale,
+                    cards=lambda text: render_explanation_cards(
+                        res["takeaways"], text, res["held_constant"]))
 
-        def _report(status_line, note=None):
-            """The report as PDF bytes, with the sign-off status line and
-            the reviewer's note that stands (Step 11)."""
+        def _report(status_line, note=None, earlier=None):
+            """The report as PDF bytes, with the sign-off status line, the
+            current draft's explanation, the reviewer's note that stands and
+            the drafts not signed (Step 11)."""
             _qe = None
             if res.get("quarterly"):
                 _qe = extract_quarterly_ebit(res["quarterly"])
             return scenario_pdf_bytes(
                 res["request"], res["echo"], res["deltas"], res["analysis"],
-                res["held_constant"], res["explanation"],
+                res["held_constant"], now["explanation"],
                 res["assumption_rows"], res["takeaways"],
                 monthly=res.get("monthly"),
                 quarterly=res.get("quarterly"),
                 quarterly_ebit=_qe, status_line=status_line,
-                model=res["model"], figure_flags=res["figure_flags"],
-                input_files=res["input_files"], note=note)
+                model=res["model"], figure_flags=now["figure_flags"],
+                input_files=res["input_files"], note=note, earlier=earlier)
 
         # Sign-off: the engine's own warnings for this run are what is
-        # outstanding (the held-constant note above). The request last sent
-        # with "Interpret this" must be the one this result was made from.
+        # outstanding (the held-constant note above).
         st.divider()
         render_signoff(
             SIGNOFF_PREFIX, res, list(res["held_constant"]), _report,
             file_name="scenario_analysis.pdf",
             unavailable="The report is shown above; the PDF download is "
                         "unavailable in this session.",
-            stale=st.session_state.get(_ASKED_KEY, res["request"]) != res["request"])
+            stale=_stale)
 
         # A callback, as Sign off is: the page is cleared before it is drawn
         st.button("Run another what-if", on_click=_reset)

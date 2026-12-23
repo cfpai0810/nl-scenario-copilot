@@ -110,6 +110,19 @@ def keep_note(run_id, note_record, replaced_record=None):
     return None
 
 
+def keep_drafts(run_id, drafts):
+    """Put the drafts of a run's explanation on its row (Step 11): every
+    draft, the first included, in order, as lib/redraft.py's records keep
+    them. Returns the row, or None when the run is not in this session's
+    list."""
+    _ensure_store()
+    for run in reversed(st.session_state["audit_runs"]):
+        if run["run_id"] == run_id:
+            run["drafts"] = drafts
+            return run
+    return None
+
+
 def signed_line(run):
     """The sign-off line of a FINAL row, as the Sign-off section shows it, or
     None for a row that is not signed off."""
